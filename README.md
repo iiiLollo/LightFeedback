@@ -59,7 +59,7 @@ After editing `config.json`, right-click the tray icon and select **Reload confi
 ## Building from Source
 
 ```bash
-git clone https://github.com/<your-username>/sc-virpil-led.git
+git clone https://github.com/iiiLollo/LightFeedback.git
 cd sc-virpil-led
 pip install -r requirements.txt pyinstaller
 pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid virpil_sc_led.py
