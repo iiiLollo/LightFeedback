@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 import sys
@@ -18,6 +19,7 @@ def get_app_dir() -> str:
 
 
 CONFIG_PATH = os.path.join(get_app_dir(), "config.json")
+DUMP_PATH = os.path.join(get_app_dir(), "telemetry_dump.jsonl")
 
 DEFAULT_CONFIG = {
     "grpc_target": "localhost:2942",
@@ -140,6 +142,8 @@ class VirpilTrayApp:
         self.config = load_config()
         self.stop_event = threading.Event()
         self.testing_event = threading.Event()
+        self.debug_enabled = False
+        self.debug_lock = threading.Lock()
         self.current_status = "Waiting for Star Citizen..."
         self.stick_count = 0
         self.icon = None
@@ -159,14 +163,30 @@ class VirpilTrayApp:
         draw.ellipse((6, 6, 58, 58), fill=rgb, outline=(220, 220, 220, 255), width=4)
         return img
 
+    def write_debug_entry(self, event_type: str, payload: dict):
+        if not self.debug_enabled:
+            return
+        record = {
+            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "event": event_type,
+            "data": payload,
+        }
+        with self.debug_lock:
+            try:
+                with open(DUMP_PATH, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, default=str) + "\n")
+            except Exception:
+                pass
+
     def apply_color_key(self, color_key: str, status_label: str | None = None):
         r, g, b = self.config["colors"].get(color_key, [0, 0, 0])
         self.stick_count = set_all_virpil_leds(self.vid, r, g, b)
         if status_label:
             self.current_status = status_label
         if self.icon:
+            debug_tag = " [DEBUG]" if self.debug_enabled else ""
             self.icon.icon = self._make_tray_image(r, g, b)
-            self.icon.title = f"SC Virpil LED | {self.current_status} ({self.stick_count} stick)"
+            self.icon.title = f"LightFeedback{debug_tag} | {self.current_status} ({self.stick_count} stick)"
 
     def run_led_test_worker(self):
         if self.testing_event.is_set():
@@ -215,20 +235,26 @@ class VirpilTrayApp:
             response_deserializer=res_cls.FromString,
         )
 
+        self.write_debug_entry("stream_connected", {"rpc_path": rpc_path})
         last_state = None
         last_sticks = -1
 
         for response in stub(req_cls()):
             if self.stop_event.is_set():
                 break
-            if self.testing_event.is_set():
-                continue
 
             data = proto_to_dict(response)
             state = determine_target_state(data)
-            sticks = len(get_connected_virpil_paths(self.vid))
 
+            if self.debug_enabled:
+                self.write_debug_entry("telemetry_frame", {"resolved_state": state, "raw": data})
+
+            if self.testing_event.is_set():
+                continue
+
+            sticks = len(get_connected_virpil_paths(self.vid))
             if state != last_state or sticks != last_sticks:
+                self.write_debug_entry("state_change", {"from": last_state, "to": state, "sticks": sticks})
                 self.apply_color_key(state, f"In-Game: {state}")
                 last_state = state
                 last_sticks = sticks
@@ -241,9 +267,10 @@ class VirpilTrayApp:
 
             try:
                 self._stream_once()
-            except Exception:
+            except Exception as exc:
                 if self.stop_event.is_set():
                     break
+                self.write_debug_entry("stream_waiting", {"error": str(exc)})
                 if not self.testing_event.is_set():
                     self.apply_color_key("WAITING_ON", "Waiting for Star Citizen...")
                 if self.stop_event.wait(self.config["blink_on_sec"]):
@@ -257,11 +284,32 @@ class VirpilTrayApp:
     def on_test_clicked(self, icon, item):
         threading.Thread(target=self.run_led_test_worker, daemon=True).start()
 
+    def on_debug_clicked(self, icon, item):
+        self.debug_enabled = not self.debug_enabled
+        if self.debug_enabled:
+            self.write_debug_entry("debug_started", {"dump_path": DUMP_PATH})
+        else:
+            with self.debug_lock:
+                try:
+                    with open(DUMP_PATH, "a", encoding="utf-8") as f:
+                        record = {
+                            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                            "event": "debug_stopped",
+                        }
+                        f.write(json.dumps(record) + "\n")
+                except Exception:
+                    pass
+        if self.icon:
+            self.icon.update_menu()
+
     def on_reload_clicked(self, icon, item):
         self.config = load_config()
         self.current_status = "Config reloaded"
 
     def on_exit_clicked(self, icon, item):
+        if self.debug_enabled:
+            self.write_debug_entry("app_exit", {})
+            self.debug_enabled = False
         self.stop_event.set()
         set_all_virpil_leds(self.vid, 0, 0, 0)
         icon.stop()
@@ -274,15 +322,20 @@ class VirpilTrayApp:
             pystray.MenuItem(lambda item: f"{self.current_status} ({self.stick_count} stick)", None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Test LEDs", self.on_test_clicked),
+            pystray.MenuItem(
+                "Debug Dump (telemetry_dump.jsonl)",
+                self.on_debug_clicked,
+                checked=lambda item: self.debug_enabled,
+            ),
             pystray.MenuItem("Reload config.json", self.on_reload_clicked),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Exit", self.on_exit_clicked),
         )
 
         self.icon = pystray.Icon(
-            "SCVirpilLED",
+            "LightFeedback",
             self._make_tray_image(1, 1, 1),
-            "SC Virpil LED Bridge",
+            "LightFeedback",
             menu,
         )
         self.icon.run()
