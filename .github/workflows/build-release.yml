@@ -31,8 +31,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path release_bundle | Out-Null
           Copy-Item dist/SC-Virpil-LED.exe release_bundle/
           Copy-Item -Recurse drivers release_bundle/drivers
+          Get-ChildItem -Path release_bundle/drivers -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
           Copy-Item -Recurse profiles release_bundle/profiles
-          if (Test-Path config) { Copy-Item -Recurse config release_bundle/config }
+          if (Test-Path config) {
+            Copy-Item -Recurse config release_bundle/config
+            Remove-Item -Path release_bundle/config/config.json -Force -ErrorAction SilentlyContinue
+          }
           Compress-Archive -Path release_bundle/* -DestinationPath LightFeedback-Windows.zip -Force
 
       - name: Upload Test Artifact

@@ -1,3 +1,5 @@
+import ctypes
+from ctypes import wintypes
 import datetime
 import importlib.util
 import inspect
@@ -53,24 +55,24 @@ DEFAULT_LEDS = {
     "not_connected": {
         "name": "Not Connected",
         "mode": "blink",
-        "color": list((1, 1, 1)),
-        "off_color": list((0, 0, 0)),
+        "color": [1, 1, 1],
+        "off_color": [0, 0, 0],
         "on_sec": 2.0,
         "off_sec": 2.0,
     },
     "connected_default": {
         "name": "Connected (Default / On Foot)",
         "mode": "fixed",
-        "color": list((0, 3, 0)),
+        "color": [0, 3, 0],
     },
-    "rules": list((
+    "rules": [
         {
             "name": "Landing Gear Moving",
             "priority": 100,
             "when": {"in_vehicle": True, "gear_state": "moving"},
             "mode": "blink",
-            "color": list((3, 2, 0)),
-            "off_color": list((0, 0, 0)),
+            "color": [3, 2, 0],
+            "off_color": [0, 0, 0],
             "on_sec": 0.35,
             "off_sec": 0.35,
         },
@@ -79,28 +81,28 @@ DEFAULT_LEDS = {
             "priority": 90,
             "when": {"in_vehicle": True, "gear_state": "down"},
             "mode": "fixed",
-            "color": list((3, 2, 0)),
+            "color": [3, 2, 0],
         },
         {
             "name": "NAV Mode",
             "priority": 50,
             "when": {"in_vehicle": True, "master_mode": "NAV"},
             "mode": "fixed",
-            "color": list((0, 0, 3)),
+            "color": [0, 0, 3],
         },
         {
             "name": "Seated / SCM Mode",
             "priority": 10,
             "when": {"in_vehicle": True},
             "mode": "fixed",
-            "color": list((3, 0, 0)),
+            "color": [3, 0, 0],
         },
-    )),
+    ],
 }
 
 FALLBACK_PROFILE = {
     "profile_name": "Star Citizen 4.x (Built-in)",
-    "rpc_paths": list(("/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream",)),
+    "rpc_paths": ["/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"],
     "mappings": {
         "in_vehicle": {"path": "f3", "op": "exists"},
         "gear_state": {"path": "f3.f2.f8.f1.f2", "cases": {"2": "moving", "3": "down"}, "default": "up"},
@@ -179,11 +181,12 @@ def load_profile(profile_name: str) -> dict:
         logger.error(f"Failed parsing profile {profile_file}: {exc}")
         return FALLBACK_PROFILE.copy()
 
+
 def load_external_drivers(config: dict, profile: dict) -> tuple[list[JoystickDriver], GameDriver]:
     if APP_DIR not in sys.path:
         sys.path.insert(0, APP_DIR)
 
-    joystick_drivers: list[JoystickDriver] = list()
+    joystick_drivers: list[JoystickDriver] = []
     game_drivers: dict[str, GameDriver] = {}
 
     if os.path.isdir(DRIVERS_DIR):
@@ -222,7 +225,7 @@ def load_external_drivers(config: dict, profile: dict) -> tuple[list[JoystickDri
 
 def evaluate_normalized_state(state: dict, leds_cfg: dict) -> dict:
     rules = sorted(
-        leds_cfg.get("rules", list()),
+        leds_cfg.get("rules", []),
         key=lambda r: int(r.get("priority", 0)),
         reverse=True,
     )
@@ -231,6 +234,62 @@ def evaluate_normalized_state(state: dict, leds_cfg: dict) -> dict:
         if all(state.get(k) == v for k, v in when.items()):
             return rule
     return leds_cfg.get("connected_default", DEFAULT_LEDS["connected_default"])
+
+
+class WindowsUsbWatcher:
+    WM_DEVICECHANGE = 0x0219
+    DBT_DEVNODES_CHANGED = 0x0007
+    GWLP_WNDPROC = -4
+
+    def __init__(self, on_usb_change, debounce_sec: float = 0.75):
+        self.on_usb_change = on_usb_change
+        self.debounce_sec = debounce_sec
+        self._timer = None
+        self._lock = threading.Lock()
+        self._old_wndproc = None
+        self._new_wndproc = None
+
+    def _trigger_debounced(self):
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(self.debounce_sec, self.on_usb_change)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def attach_to_pystray(self, icon: pystray.Icon):
+        if sys.platform != "win32":
+            return
+        hwnd = getattr(icon, "_hwnd", None)
+        if not hwnd:
+            logger.info("pystray HWND unavailable; USB auto-detection disabled")
+            return
+
+        user32 = ctypes.windll.user32
+        WNDPROC = ctypes.WINFUNCTYPE(
+            ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+        )
+
+        user32.CallWindowProcW.argtypes = [
+            ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+        ]
+        user32.CallWindowProcW.restype = ctypes.c_ssize_t
+
+        set_window_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        set_window_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_window_long.restype = ctypes.c_void_p
+
+        def _wndproc(h, msg, wparam, lparam):
+            if msg == self.WM_DEVICECHANGE and wparam == self.DBT_DEVNODES_CHANGED:
+                self._trigger_debounced()
+            return user32.CallWindowProcW(self._old_wndproc, h, msg, wparam, lparam)
+
+        self._new_wndproc = WNDPROC(_wndproc)
+        self._old_wndproc = set_window_long(
+            hwnd, self.GWLP_WNDPROC, ctypes.cast(self._new_wndproc, ctypes.c_void_p)
+        )
+        logger.info("Attached Windows USB hotplug listener (WM_DEVICECHANGE)")
+
 
 class LightFeedbackController:
     def __init__(self):
@@ -241,14 +300,19 @@ class LightFeedbackController:
 
         self.stop_event = threading.Event()
         self.testing_event = threading.Event()
+        self.rule_changed_event = threading.Event()
         self.state_lock = threading.Lock()
+        self.hid_lock = threading.Lock()
 
         self.active_rule = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
         self.stick_count = 0
         self.last_rgb = (0, 0, 0)
         self.last_rule_name = None
         self.icon = None
+        self.usb_watcher = WindowsUsbWatcher(self._on_usb_hotplug)
+
         logger.info("=== LightFeedback Controller starting ===")
+        self.refresh_joysticks(apply_current=False)
 
     @property
     def debug_enabled(self) -> bool:
@@ -275,20 +339,46 @@ class LightFeedbackController:
         draw.ellipse((6, 6, 58, 58), fill=rgb, outline=(220, 220, 220, 255), width=4)
         return img
 
+    def refresh_joysticks(self, apply_current: bool = True):
+        with self.hid_lock:
+            total = 0
+            for drv in self.joystick_drivers:
+                try:
+                    total += drv.refresh_devices()
+                except Exception as exc:
+                    logger.error(f"JoystickDriver '{drv.name}' refresh error: {exc}")
+
+            if total != self.stick_count:
+                logger.info(f"Connected joystick count changed: {self.stick_count} -> {total}")
+            self.stick_count = total
+
+        if apply_current:
+            rule = self.get_active_rule()
+            self.apply_rgb(rule.get("color", self.last_rgb), rule.get("name", "Refreshed"))
+        if self.icon:
+            self.icon.update_menu()
+
+    def _on_usb_hotplug(self):
+        if self.stop_event.is_set():
+            return
+        logger.info("USB device change detected -> scanning for joysticks")
+        self.refresh_joysticks(apply_current=True)
+
     def apply_rgb(self, rgb_seq, status_label: str):
         r, g, b = (int(rgb_seq[0]), int(rgb_seq[1]), int(rgb_seq[2]))
         self.last_rgb = (r, g, b)
 
-        total_sticks = 0
-        for drv in self.joystick_drivers:
-            try:
-                total_sticks += drv.scan_and_apply(r, g, b)
-            except Exception as exc:
-                logger.error(f"JoystickDriver '{drv.name}' error: {exc}")
+        with self.hid_lock:
+            total_sticks = 0
+            for drv in self.joystick_drivers:
+                try:
+                    total_sticks += drv.scan_and_apply(r, g, b)
+                except Exception as exc:
+                    logger.error(f"JoystickDriver '{drv.name}' error: {exc}")
 
-        if total_sticks != self.stick_count:
-            logger.info(f"Connected joystick count changed: {self.stick_count} -> {total_sticks}")
-        self.stick_count = total_sticks
+            if total_sticks != self.stick_count:
+                logger.info(f"Connected joystick count changed: {self.stick_count} -> {total_sticks}")
+            self.stick_count = total_sticks
 
         if self.icon:
             no_sticks = self.stick_count == 0
@@ -299,41 +389,58 @@ class LightFeedbackController:
     def set_active_rule(self, rule: dict):
         with self.state_lock:
             self.active_rule = rule
+        self.rule_changed_event.set()
 
     def get_active_rule(self) -> dict:
         with self.state_lock:
             return self.active_rule.copy()
+
+    def _interruptible_sleep(self, duration_sec: float) -> bool:
+        """Waits for duration_sec unless stop_event or rule_changed_event triggers early."""
+        deadline = time.monotonic() + max(0.05, duration_sec)
+        while not self.stop_event.is_set():
+            if self.rule_changed_event.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return True
+            self.stop_event.wait(min(0.05, remaining))
+        return False
+
     def led_render_loop(self):
         blink_on = True
         last_signature = None
 
         while not self.stop_event.is_set():
             if self.testing_event.is_set():
-                time.sleep(0.15)
+                time.sleep(0.1)
                 continue
+
+            if self.rule_changed_event.is_set():
+                self.rule_changed_event.clear()
+                blink_on = True
+                last_signature = None
 
             rule = self.get_active_rule()
             mode = str(rule.get("mode", "fixed")).lower()
             name = rule.get("name", "Active")
-            color = rule.get("color", list((1, 1, 1)))
+            color = rule.get("color", [1, 1, 1])
 
             if mode == "blink":
-                off_color = rule.get("off_color", list((0, 0, 0)))
+                off_color = rule.get("off_color", [0, 0, 0])
                 current_rgb = color if blink_on else off_color
                 wait_sec = float(rule.get("on_sec" if blink_on else "off_sec", 1.0))
                 self.apply_rgb(current_rgb, name)
                 blink_on = not blink_on
                 last_signature = None
-                if self.stop_event.wait(max(0.05, wait_sec)):
-                    break
+                self._interruptible_sleep(wait_sec)
             else:
                 blink_on = True
                 sig = (name, tuple(color))
                 if sig != last_signature:
                     self.apply_rgb(color, name)
                     last_signature = sig
-                if self.stop_event.wait(0.25):
-                    break
+                self._interruptible_sleep(0.25)
 
     def on_telemetry_frame(self, normalized: dict, raw_hex: str, raw_decoded: dict):
         matched = evaluate_normalized_state(normalized, self.leds)
@@ -349,7 +456,8 @@ class LightFeedbackController:
             }
             try:
                 with open(DUMP_PATH, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, default=str) + "\n")
+                    f.write(json.dumps(record, default=str) + "
+")
             except Exception as exc:
                 logger.error(f"Dump write error: {exc}")
 
@@ -376,23 +484,27 @@ class LightFeedbackController:
         step_sec = float(self.config.get("timings", {}).get("test_step_sec", 1.5))
 
         try:
-            items = list((self.leds.get("connected_default", DEFAULT_LEDS["connected_default"]),)) + self.leds.get("rules", list())
+            items = [self.leds.get("connected_default", DEFAULT_LEDS["connected_default"])] + self.leds.get("rules", [])
             for rule in items:
                 if self.stop_event.is_set():
                     return
-                self.apply_rgb(rule.get("color", list((1, 1, 1))), f"Test: {rule.get('name', 'Rule')}")
-                time.sleep(step_sec)
+                self.apply_rgb(rule.get("color", [1, 1, 1]), f"Test: {rule.get('name', 'Rule')}")
+                if self.stop_event.wait(step_sec):
+                    return
 
             disc = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
             for _ in range(2):
                 if self.stop_event.is_set():
                     return
-                self.apply_rgb(disc.get("color", list((1, 1, 1))), "Test: Blink ON")
-                time.sleep(float(disc.get("on_sec", 2.0)))
-                self.apply_rgb(disc.get("off_color", list((0, 0, 0))), "Test: Blink OFF")
-                time.sleep(float(disc.get("off_sec", 2.0)))
+                self.apply_rgb(disc.get("color", [1, 1, 1]), "Test: Blink ON")
+                if self.stop_event.wait(float(disc.get("on_sec", 2.0))):
+                    return
+                self.apply_rgb(disc.get("off_color", [0, 0, 0]), "Test: Blink OFF")
+                if self.stop_event.wait(float(disc.get("off_sec", 2.0))):
+                    return
         finally:
             self.testing_event.clear()
+            self.rule_changed_event.set()
             logger.info("Finished LED test sequence")
 
     def on_test_clicked(self, icon, item):
@@ -400,31 +512,28 @@ class LightFeedbackController:
 
     def on_reload_joysticks_clicked(self, icon, item):
         logger.info("User triggered 'Reload Joysticks'")
-        rule = self.get_active_rule()
-        self.apply_rgb(rule.get("color", self.last_rgb), rule.get("name", "Reloaded"))
-        if self.icon:
-            self.icon.update_menu()
+        self.refresh_joysticks(apply_current=True)
 
     def on_reload_all_clicked(self, icon, item):
         logger.info("User triggered 'Reload Config, LEDs & Drivers'")
         self.config = load_config()
         self.leds = load_leds()
         self.profile = load_profile(self.config.get("active_profile", "sc_4x"))
-        self.joystick_drivers, self.game_driver = load_external_drivers(self.config, self.profile)
+        with self.hid_lock:
+            self.joystick_drivers, self.game_driver = load_external_drivers(self.config, self.profile)
         self.last_rule_name = None
-        rule = self.get_active_rule()
-        self.apply_rgb(rule.get("color", self.last_rgb), "Reloaded All")
-        if self.icon:
-            self.icon.update_menu()
+        self.refresh_joysticks(apply_current=True)
+        self.rule_changed_event.set()
 
     def on_exit_clicked(self, icon, item):
         logger.info("=== LightFeedback exiting ===")
         self.stop_event.set()
-        for drv in self.joystick_drivers:
-            try:
-                drv.shutdown()
-            except Exception:
-                pass
+        with self.hid_lock:
+            for drv in self.joystick_drivers:
+                try:
+                    drv.shutdown()
+                except Exception:
+                    pass
         icon.stop()
 
     def _status_label(self, item) -> str:
@@ -432,6 +541,12 @@ class LightFeedbackController:
         if self.stick_count == 0:
             return f"{name} | No Joysticks Found (x_x)"
         return f"{name} | {self.stick_count} joystick(s)"
+
+    def _on_tray_ready(self, icon):
+        icon.visible = True
+        self.usb_watcher.attach_to_pystray(icon)
+        rule = self.get_active_rule()
+        self.apply_rgb(rule.get("color", [1, 1, 1]), rule.get("name", "Not Connected"))
 
     def run(self):
         threading.Thread(target=self.led_render_loop, daemon=True).start()
@@ -457,7 +572,7 @@ class LightFeedbackController:
             "LightFeedback",
             menu,
         )
-        self.icon.run()
+        self.icon.run(setup=self._on_tray_ready)
 
 
 if __name__ == "__main__":

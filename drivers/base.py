@@ -5,6 +5,9 @@ from typing import Callable
 class JoystickDriver(ABC):
     name: str = "base_joystick"
 
+    def refresh_devices(self) -> int:
+        return 0
+
     @abstractmethod
     def scan_and_apply(self, r: int, g: int, b: int) -> int:
         pass
@@ -20,10 +23,9 @@ class GameDriver(ABC):
     @abstractmethod
     def stream(
         self,
-        on_frame: Callable[[dict, str], None],
+        on_frame: Callable[[dict, str, dict], None],
         on_connected: Callable[[str], None],
         on_waiting: Callable[[str], None],
         stop_event,
     ) -> None:
         pass
-
