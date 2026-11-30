@@ -45,8 +45,9 @@
         0,
         0
       ],
-      "on_sec": 0.35,
-      "off_sec": 0.35
+      "on_sec": 0.3,
+      "off_sec": 0.3,
+      "ignore": false
     },
     {
       "name": "Landing Gear Down",
@@ -60,7 +61,8 @@
         3,
         1,
         0
-      ]
+      ],
+      "ignore": false
     },
     {
       "name": "Quantum Spooled",
@@ -79,10 +81,11 @@
       "off_color": [
         0,
         0,
-        3
+        1
       ],
-      "on_sec": 0.4,
-      "off_sec": 0.4
+      "on_sec": 0.3,
+      "off_sec": 0.3,
+      "ignore": false
     },
     {
       "name": "NAV Mode",
@@ -96,12 +99,12 @@
         0,
         1,
         3
-      ]
+      ],
+      "ignore": false
     },
     {
       "name": "SCM (Shields Offline)",
       "priority": 30,
-      "ignore": true,
       "when": {
         "in_vehicle": true,
         "master_mode": "SCM",
@@ -119,12 +122,12 @@
         0
       ],
       "on_sec": 0.6,
-      "off_sec": 0.6
+      "off_sec": 0.6,
+      "ignore": true
     },
     {
       "name": "SCM (Weapons Offline)",
       "priority": 30,
-      "ignore": true,
       "when": {
         "in_vehicle": true,
         "master_mode": "SCM",
@@ -142,7 +145,8 @@
         0
       ],
       "on_sec": 0.6,
-      "off_sec": 0.6
+      "off_sec": 0.6,
+      "ignore": true
     },
     {
       "name": "Seated / SCM Mode",
@@ -155,7 +159,8 @@
         3,
         0,
         0
-      ]
+      ],
+      "ignore": false
     }
   ]
 }
