@@ -675,6 +675,7 @@ class LightFeedbackController:
         self.joystick_drivers, self.game_driver = load_external_drivers(self.config, self.profile)
 
         self.running = True
+        self.stop_event = threading.Event()
         self.testing = False
         self.is_connected = False
         self.has_received_frame = False
@@ -697,13 +698,11 @@ class LightFeedbackController:
         total = 0
         details = []
         for drv in self.joystick_drivers:
-            devs = getattr(drv, "cached_devices", None)
-            if devs is None:
-                try:
-                    devs = drv.refresh_devices()
-                except Exception:
-                    devs = []
-            count = len(devs) if isinstance(devs, (list, tuple, set, dict)) else 0
+            try:
+                res = drv.refresh_devices()
+                count = int(res) if isinstance(res, int) else (len(res) if res else 0)
+            except Exception:
+                count = 0
             total += count
             if count > 0:
                 details.append(f"{drv.name}: {count}")
@@ -738,9 +737,11 @@ class LightFeedbackController:
         if not force and rgb_tuple == self.last_sent_color:
             return
         self.last_sent_color = rgb_tuple
+        vals = list(rgb)
+        r, g, b = int(vals.pop(0)), int(vals.pop(0)), int(vals.pop(0))
         for drv in self.joystick_drivers:
             try:
-                drv.apply_color(rgb)
+                drv.scan_and_apply(r, g, b)
             except Exception as exc:
                 logger.error(f"JoystickDriver '{drv.name}' error: {exc}")
 
@@ -846,11 +847,11 @@ class LightFeedbackController:
     def telemetry_loop(self):
         while self.running:
             try:
-                self.game_driver.run_stream(
+                self.game_driver.stream(
                     on_frame=self.on_telemetry_frame,
-                    on_waiting=self.on_game_waiting,
                     on_connected=self.on_game_connected,
-                    is_running=lambda: self.running,
+                    on_waiting=self.on_game_waiting,
+                    stop_event=self.stop_event,
                 )
             except Exception as exc:
                 logger.error(f"GameDriver '{self.game_driver.name}' crashed: {exc}")
@@ -929,8 +930,13 @@ class LightFeedbackController:
     def quit_app(self, icon=None, item=None):
         logger.info("Shutting down LightFeedback...")
         self.running = False
+        self.stop_event.set()
         self.rule_changed_event.set()
-        self.apply_color_to_sticks(list((0, 0, 0)), force=True)
+        for drv in self.joystick_drivers:
+            try:
+                drv.shutdown()
+            except Exception:
+                pass
         if self.icon:
             self.icon.stop()
 
