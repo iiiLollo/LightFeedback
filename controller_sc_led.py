@@ -691,6 +691,7 @@ class LightFeedbackController:
         self.editor_lock = threading.Lock()
         self.active_editor = None
 
+        self.connected_joystick_count = 0
         self.usb_watcher = WindowsUsbWatcher(self._on_usb_hotplug)
         self.icon = None
 
@@ -706,14 +707,17 @@ class LightFeedbackController:
             total += count
             if count > 0:
                 details.append(f"{drv.name}: {count}")
+        self.connected_joystick_count = total
         if total == 0:
             return "Joysticks: 0 Connected"
         suffix = f" ({", ".join(details)})" if details else ""
         return f"Joysticks: {total} Connected{suffix}"
 
     def _update_tray_tooltip(self):
+        status = self.get_joystick_status_text()
         if self.icon:
-            self.icon.title = f"LightFeedback ({self.game_driver.name}) — {self.get_joystick_status_text()}"
+            self.icon.icon = self.create_tray_image(has_joysticks=(self.connected_joystick_count > 0))
+            self.icon.title = f"LightFeedback ({self.game_driver.name}) — {status}"
 
     def reload_joysticks(self, icon=None, item=None):
         logger.info("Refreshing joystick device cache...")
@@ -739,11 +743,19 @@ class LightFeedbackController:
         self.last_sent_color = rgb_tuple
         vals = list(rgb)
         r, g, b = int(vals.pop(0)), int(vals.pop(0)), int(vals.pop(0))
+        total = 0
         for drv in self.joystick_drivers:
             try:
-                drv.scan_and_apply(r, g, b)
+                cnt = drv.scan_and_apply(r, g, b)
+                total += int(cnt) if isinstance(cnt, int) else 0
             except Exception as exc:
                 logger.error(f"JoystickDriver '{drv.name}' error: {exc}")
+        if total != self.connected_joystick_count:
+            self.connected_joystick_count = total
+            if self.icon:
+                self.icon.icon = self.create_tray_image(has_joysticks=(total > 0))
+                suffix = f"Joysticks: {total} Connected" if total > 0 else "Joysticks: 0 Connected"
+                self.icon.title = f"LightFeedback ({self.game_driver.name}) — {suffix}"
 
     def set_active_rule(self, rule: dict):
         with self.state_lock:
@@ -940,17 +952,25 @@ class LightFeedbackController:
         if self.icon:
             self.icon.stop()
 
-    def create_tray_image(self):
+    def create_tray_image(self, has_joysticks: bool = True):
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         dc = ImageDraw.Draw(img)
-        dc.ellipse((6, 6, 58, 58), fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=4)
-        dc.ellipse((20, 20, 44, 44), fill=(34, 197, 94, 255))
+        if has_joysticks:
+            dc.ellipse((6, 6, 58, 58), fill=(15, 23, 42, 255), outline=(56, 189, 248, 255), width=4)
+            dc.ellipse((20, 20, 44, 44), fill=(34, 197, 94, 255))
+        else:
+            triangle = ((32, 6), (59, 55), (5, 55))
+            dc.polygon(triangle, fill=(250, 204, 21, 255), outline=(24, 24, 27, 255))
+            dc.line(((32, 6), (59, 55), (5, 55), (32, 6)), fill=(24, 24, 27, 255), width=5, joint="curve")
+            dc.rounded_rectangle((29, 21, 35, 39), radius=2, fill=(24, 24, 27, 255))
+            dc.ellipse((28, 43, 36, 51), fill=(24, 24, 27, 255))
         return img
 
     def run(self):
         threading.Thread(target=self.led_render_loop, daemon=True).start()
         threading.Thread(target=self.telemetry_loop, daemon=True).start()
 
+        status_text = self.get_joystick_status_text()
         menu = pystray.Menu(
             pystray.MenuItem("Select Colors...", self.open_color_editor, default=True),
             pystray.MenuItem("Reload Joysticks", self.reload_joysticks),
@@ -960,8 +980,8 @@ class LightFeedbackController:
         )
         self.icon = pystray.Icon(
             "LightFeedback",
-            self.create_tray_image(),
-            f"LightFeedback ({self.game_driver.name}) — {self.get_joystick_status_text()}",
+            self.create_tray_image(has_joysticks=(self.connected_joystick_count > 0)),
+            f"LightFeedback ({self.game_driver.name}) — {status_text}",
             menu,
         )
 
