@@ -24,6 +24,21 @@
         "1": "SCM"
       },
       "default": "SCM"
+    },
+    "weapons_shields": {
+      "path": "f3.f2.f7.f6",
+      "cases": {
+        "1": "offline",
+        "2": "active"
+      },
+      "default": "active"
+    },
+    "quantum_spool": {
+      "path": "f3.f2.f7.f7",
+      "cases": {
+        "4": "spooled"
+      },
+      "default": "idle"
     }
   }
 }

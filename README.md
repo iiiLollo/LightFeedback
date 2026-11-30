@@ -13,11 +13,11 @@ Supports single-stick (HOTAS) and dual-stick (HOSAS) setups across **MongoosT-50
 | **Star Citizen Closed** | Pulsing Dim White (`2s` on / `2s` off) | `[1, 1, 1]` / `[0, 0, 0]` |
 | **On Foot / Unseated** | Solid Green | `[0, 3, 0]` |
 | **Ship — NAV Mode** | Solid Blue | `[0, 0, 3]` |
+| **Ship — Quantum Spooled** | Pulsing Cyan / Blue (`0.4s` on / `0.4s` off) | `[0, 3, 3]` / `[0, 0, 3]` |
 | **Ship — SCM Mode** | Solid Red | `[3, 0, 0]` |
+| **Ship — SCM (Weapons / Shields Offline)** | Pulsing Bright / Dim Red (`0.6s` on / `0.6s` off) | `[3, 0, 0]` / `[1, 0, 0]` |
 | **Ship — Landing Gear Moving** | Fast-Blinking Amber (`0.35s` on / `0.35s` off) | `[3, 2, 0]` / `[0, 0, 0]` |
 | **Ship — Landing Gear Down** *(any mode)* | Solid Amber | `[3, 2, 0]` |
-
-*(Optional rules for **Quantum Spooled** and **Weapons / Shields Offline** are also included in `profiles/sc_4x.json` and `config/leds.json`.)*
 
 ---
 
@@ -66,7 +66,7 @@ After editing `config/leds.json`, right-click the tray icon and select **Reload 
 `LightFeedback v2.0` uses a decoupled plugin and profile design so future Star Citizen patches (`4.x` → `5.x`) or new hardware drivers never require recompiling the executable:
 
 * **`config/leds.json`:** Game- and version-agnostic LED rules (`fixed` or `blink`), RGB colors, and priority overrides.
-* **`drivers/virpil.py`:** USB HID proxy supporting Virpil bases (tested on `VPC-JOY-20261027` with WarBRD & MongoosT-50CM2) with cached device paths and automatic USB hotplug detection.
+* **`drivers/virpil.py`:** Self-contained USB HID proxy supporting Virpil bases (tested on `VPC-JOY-20261027` with WarBRD & MongoosT-50CM2) with cached device paths and automatic USB hotplug detection.
 * **`drivers/sc_4x.py` & `profiles/sc_4x.json`:** Decoupled Star Citizen telemetry parser and protobuf field map.
 
 > **Technical Deep-Dive:** See [ARCHITECTURE_AND_SPECS.md](ARCHITECTURE_AND_SPECS.md) for the v2.0 modular plugin design, verified Virpil `0x65` USB HID byte protocol, and Star Citizen protobuf field mappings.
@@ -76,10 +76,10 @@ After editing `config/leds.json`, right-click the tray icon and select **Reload 
 ## Building from Source
 
 ```bash
-git clone https://github.com
+git clone https://github.com/iiiLollo/LightFeedback.git
 cd LightFeedback
 pip install -r requirements.txt pyinstaller
-pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid --collect-all grpc virpil_sc_led.py
+pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid --collect-all grpc controller_sc_led.py
 ```
 The compiled binary will appear at `dist/SC-Virpil-LED.exe`.
 

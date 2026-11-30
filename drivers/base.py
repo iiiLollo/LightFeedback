@@ -4,6 +4,7 @@ from typing import Callable
 
 class JoystickDriver(ABC):
     name: str = "base_joystick"
+    supported_vids: list[int] = []
 
     def refresh_devices(self) -> int:
         return 0

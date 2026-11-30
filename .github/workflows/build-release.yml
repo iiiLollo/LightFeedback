@@ -27,7 +27,7 @@ jobs:
       - name: Build executable and assemble release bundle
         shell: pwsh
         run: |
-          pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid --collect-all grpc virpil_sc_led.py
+          pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid --collect-all grpc controller_sc_led.py
           New-Item -ItemType Directory -Force -Path release_bundle | Out-Null
           Copy-Item dist/SC-Virpil-LED.exe release_bundle/
           Copy-Item -Recurse drivers release_bundle/drivers

@@ -34,18 +34,7 @@ DEFAULT_CONFIG = {
     "active_game": "sc_4x",
     "active_profile": "sc_4x",
     "grpc_target": "localhost:2942",
-    "virpil_vid": "0x3344",
     "debug": False,
-    "hid_protocol": {
-        "report_id": 2,
-        "command_id": 101,
-        "sub_command": 0,
-        "packet_length": 38,
-        "terminator": 240,
-        "color_bitmask": 128,
-        "color_byte_offsets": list(range(2, 37)),
-        "preferred_usage_page": "0xff00",
-    },
     "timings": {
         "test_step_sec": 1.5,
     },
@@ -84,11 +73,31 @@ DEFAULT_LEDS = {
             "color": [3, 2, 0],
         },
         {
+            "name": "Quantum Spooled",
+            "priority": 70,
+            "when": {"in_vehicle": True, "master_mode": "NAV", "quantum_spool": "spooled"},
+            "mode": "blink",
+            "color": [0, 3, 3],
+            "off_color": [0, 0, 3],
+            "on_sec": 0.4,
+            "off_sec": 0.4,
+        },
+        {
             "name": "NAV Mode",
             "priority": 50,
             "when": {"in_vehicle": True, "master_mode": "NAV"},
             "mode": "fixed",
             "color": [0, 0, 3],
+        },
+        {
+            "name": "SCM (Weapons / Shields Offline)",
+            "priority": 30,
+            "when": {"in_vehicle": True, "master_mode": "SCM", "weapons_shields": "offline"},
+            "mode": "blink",
+            "color": [3, 0, 0],
+            "off_color": [1, 0, 0],
+            "on_sec": 0.6,
+            "off_sec": 0.6,
         },
         {
             "name": "Seated / SCM Mode",
@@ -98,16 +107,6 @@ DEFAULT_LEDS = {
             "color": [3, 0, 0],
         },
     ],
-}
-
-FALLBACK_PROFILE = {
-    "profile_name": "Star Citizen 4.x (Built-in)",
-    "rpc_paths": ["/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"],
-    "mappings": {
-        "in_vehicle": {"path": "f3", "op": "exists"},
-        "gear_state": {"path": "f3.f2.f8.f1.f2", "cases": {"2": "moving", "3": "down"}, "default": "up"},
-        "master_mode": {"path": "f3.f2.f7.f4", "cases": {"2": "NAV", "1": "SCM"}, "default": "SCM"},
-    },
 }
 
 logger = logging.getLogger("LightFeedback")
@@ -169,8 +168,8 @@ def load_profile(profile_name: str) -> dict:
     os.makedirs(PROFILES_DIR, exist_ok=True)
     profile_file = os.path.join(PROFILES_DIR, f"{profile_name}.json")
     if not os.path.exists(profile_file):
-        logger.error(f"Profile {profile_file} not found; using built-in fallback")
-        return FALLBACK_PROFILE.copy()
+        logger.error(f"Profile {profile_file} not found; driver will use its built-in fallback")
+        return {}
 
     try:
         with open(profile_file, "r", encoding="utf-8") as f:
@@ -179,7 +178,7 @@ def load_profile(profile_name: str) -> dict:
         return data
     except Exception as exc:
         logger.error(f"Failed parsing profile {profile_file}: {exc}")
-        return FALLBACK_PROFILE.copy()
+        return {}
 
 
 def load_external_drivers(config: dict, profile: dict) -> tuple[list[JoystickDriver], GameDriver]:
@@ -396,7 +395,6 @@ class LightFeedbackController:
             return self.active_rule.copy()
 
     def _interruptible_sleep(self, duration_sec: float) -> bool:
-        """Waits for duration_sec unless stop_event or rule_changed_event triggers early."""
         deadline = time.monotonic() + max(0.05, duration_sec)
         while not self.stop_event.is_set():
             if self.rule_changed_event.is_set():
@@ -424,7 +422,7 @@ class LightFeedbackController:
             rule = self.get_active_rule()
             mode = str(rule.get("mode", "fixed")).lower()
             name = rule.get("name", "Active")
-            color = rule.get("color", [1, 1, 1])
+            color = rule.get("color", [0, 0, 0])
 
             if mode == "blink":
                 off_color = rule.get("off_color", [0, 0, 0])
@@ -456,8 +454,7 @@ class LightFeedbackController:
             }
             try:
                 with open(DUMP_PATH, "a", encoding="utf-8") as f:
-                    f.write(json.dumps(record, default=str) + "
-")
+                    f.write(json.dumps(record, default=str) + "\n")
             except Exception as exc:
                 logger.error(f"Dump write error: {exc}")
 
@@ -488,7 +485,7 @@ class LightFeedbackController:
             for rule in items:
                 if self.stop_event.is_set():
                     return
-                self.apply_rgb(rule.get("color", [1, 1, 1]), f"Test: {rule.get('name', 'Rule')}")
+                self.apply_rgb(rule.get("color", [0, 0, 0]), f"Test: {rule.get('name', 'Rule')}")
                 if self.stop_event.wait(step_sec):
                     return
 
@@ -546,7 +543,7 @@ class LightFeedbackController:
         icon.visible = True
         self.usb_watcher.attach_to_pystray(icon)
         rule = self.get_active_rule()
-        self.apply_rgb(rule.get("color", [1, 1, 1]), rule.get("name", "Not Connected"))
+        self.apply_rgb(rule.get("color", [0, 0, 0]), rule.get("name", "Not Connected"))
 
     def run(self):
         threading.Thread(target=self.led_render_loop, daemon=True).start()

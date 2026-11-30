@@ -5,37 +5,69 @@ from drivers.base import JoystickDriver
 logger = logging.getLogger("LightFeedback")
 
 
+def _deep_merge(base: dict, override: dict) -> dict:
+    result = base.copy()
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_merge(result[k], v)
+        else:
+            result[k] = v
+    return result
+
+
 class VirpilDriver(JoystickDriver):
     name = "virpil"
+    supported_vids = [0x3344]
+
+    DEFAULT_SETTINGS = {
+        "virpil_vid": "0x3344",
+        "hid_protocol": {
+            "report_id": 2,
+            "command_id": 101,
+            "sub_command": 0,
+            "packet_length": 38,
+            "terminator": 240,
+            "color_bitmask": 128,
+            "color_byte_offsets": list(range(2, 37)),
+            "preferred_usage_page": "0xff00",
+        },
+    }
 
     def __init__(self, config: dict):
-        self.config = config
         self._cached_interfaces: list[dict] = []
         self._scanned_once = False
+        self.update_config(config)
 
     def update_config(self, config: dict):
-        self.config = config
+        legacy_overrides = {
+            k: config[k] for k in ("virpil_vid", "hid_protocol") if k in config
+        }
+        driver_overrides = config.get("drivers", {}).get(self.name, {})
+        merged = _deep_merge(self.DEFAULT_SETTINGS, legacy_overrides)
+        self.settings = _deep_merge(merged, driver_overrides)
 
     @property
-    def vid(self) -> int:
-        val = self.config.get("virpil_vid", "0x3344")
-        return int(val, 16) if isinstance(val, str) else int(val)
+    def vids(self) -> list[int]:
+        raw = self.settings.get("virpil_vid")
+        if raw is None:
+            return list(self.supported_vids)
+        items = raw if isinstance(raw, list) else [raw]
+        return [int(v, 16) if isinstance(v, str) else int(v) for v in items]
 
     @property
     def proto(self) -> dict:
-        return self.config.get("hid_protocol", {})
+        return self.settings.get("hid_protocol", {})
 
     def refresh_devices(self) -> int:
         pref_str = str(self.proto.get("preferred_usage_page", "0xff00"))
         pref_page = int(pref_str, 16) if pref_str.startswith("0x") else int(pref_str)
 
-        try:
-            all_devs = hid.enumerate(self.vid, 0)
-        except Exception as exc:
-            logger.error(f"Virpil HID enumeration failed: {exc}")
-            self._cached_interfaces = []
-            self._scanned_once = True
-            return 0
+        all_devs = []
+        for vid in self.vids:
+            try:
+                all_devs.extend(hid.enumerate(vid, 0))
+            except Exception as exc:
+                logger.error(f"Virpil HID enumeration failed for VID {hex(vid)}: {exc}")
 
         all_devs.sort(
             key=lambda d: (
@@ -74,11 +106,11 @@ class VirpilDriver(JoystickDriver):
         pkt_len = int(proto.get("packet_length", 38))
         packet = bytearray(pkt_len)
         if pkt_len >= 1:
-            packet[0] = int(proto.get("report_id", 2)) & 0xFF
+            packet = int(proto.get("report_id", 2)) & 0xFF
         if pkt_len >= 2:
-            packet[1] = int(proto.get("command_id", 101)) & 0xFF
+            packet = int(proto.get("command_id", 101)) & 0xFF
         if pkt_len >= 3:
-            packet[2] = int(proto.get("sub_command", 0)) & 0xFF
+            packet = int(proto.get("sub_command", 0)) & 0xFF
 
         for offset in proto.get("color_byte_offsets", list(range(2, 37))):
             idx = int(offset)

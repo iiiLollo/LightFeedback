@@ -8,6 +8,21 @@ logger = logging.getLogger("LightFeedback")
 
 _MISSING = object()
 
+FALLBACK_PROFILE = {
+    "profile_name": "Star Citizen 4.x (Built-in)",
+    "rpc_paths": [
+        "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream",
+        "/sc.game.telemetry.v1.GameTelemetryService/StreamTelemetry",
+    ],
+    "mappings": {
+        "in_vehicle": {"path": "f3", "op": "exists"},
+        "gear_state": {"path": "f3.f2.f8.f1.f2", "cases": {"2": "moving", "3": "down"}, "default": "up"},
+        "master_mode": {"path": "f3.f2.f7.f4", "cases": {"2": "NAV", "1": "SCM"}, "default": "SCM"},
+        "weapons_shields": {"path": "f3.f2.f7.f6", "cases": {"1": "offline", "2": "active"}, "default": "active"},
+        "quantum_spool": {"path": "f3.f2.f7.f7", "cases": {"4": "spooled"}, "default": "idle"},
+    },
+}
+
 
 def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
     val = 0
@@ -101,7 +116,7 @@ class StarCitizen4xDriver(GameDriver):
 
     def __init__(self, config: dict, profile: dict):
         self.config = config
-        self.profile = profile
+        self.profile = profile if profile and "mappings" in profile else FALLBACK_PROFILE.copy()
 
     def normalize(self, decoded: dict) -> dict:
         """Applies profiles/sc_4x.json mappings to produce standard semantic state."""

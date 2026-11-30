@@ -61,6 +61,28 @@
       ]
     },
     {
+      "name": "Quantum Spooled",
+      "priority": 70,
+      "when": {
+        "in_vehicle": true,
+        "master_mode": "NAV",
+        "quantum_spool": "spooled"
+      },
+      "mode": "blink",
+      "color": [
+        0,
+        3,
+        3
+      ],
+      "off_color": [
+        0,
+        0,
+        3
+      ],
+      "on_sec": 0.4,
+      "off_sec": 0.4
+    },
+    {
       "name": "NAV Mode",
       "priority": 50,
       "when": {
@@ -73,6 +95,28 @@
         0,
         3
       ]
+    },
+    {
+      "name": "SCM (Weapons / Shields Offline)",
+      "priority": 30,
+      "when": {
+        "in_vehicle": true,
+        "master_mode": "SCM",
+        "weapons_shields": "offline"
+      },
+      "mode": "blink",
+      "color": [
+        3,
+        0,
+        0
+      ],
+      "off_color": [
+        1,
+        0,
+        0
+      ],
+      "on_sec": 0.6,
+      "off_sec": 0.6
     },
     {
       "name": "Seated / SCM Mode",
