@@ -9,6 +9,8 @@ import os
 import sys
 import threading
 import time
+import tkinter as tk
+from tkinter import messagebox
 import pystray
 from PIL import Image, ImageDraw
 from drivers.base import GameDriver, JoystickDriver
@@ -80,7 +82,7 @@ DEFAULT_LEDS = {
             "when": {"in_vehicle": True, "master_mode": "NAV", "quantum_spool": "spooled"},
             "mode": "blink",
             "color": [0, 3, 3],
-            "off_color": [0, 0, 3],
+            "off_color": [0, 0, 2],
             "on_sec": 0.4,
             "off_sec": 0.4,
         },
@@ -89,11 +91,11 @@ DEFAULT_LEDS = {
             "priority": 50,
             "when": {"in_vehicle": True, "master_mode": "NAV"},
             "mode": "fixed",
-            "color": [0, 0, 3],
+            "color": [0, 1, 3],
         },
         {
             "name": "SCM (Shields Offline)",
-            "priority": 35,
+            "priority": 30,
             "ignore": True,
             "when": {"in_vehicle": True, "master_mode": "SCM", "shields_state": "offline"},
             "mode": "blink",
@@ -104,7 +106,7 @@ DEFAULT_LEDS = {
         },
         {
             "name": "SCM (Weapons Offline)",
-            "priority": 30,
+            "priority": 25,
             "ignore": True,
             "when": {"in_vehicle": True, "master_mode": "SCM", "weapons_state": "offline"},
             "mode": "blink",
@@ -118,7 +120,7 @@ DEFAULT_LEDS = {
             "priority": 10,
             "when": {"in_vehicle": True},
             "mode": "fixed",
-            "color": [3, 3, 0],
+            "color": [3, 0, 0],
         },
     ],
 }
@@ -150,7 +152,7 @@ def load_json_with_default(path: str, default_data: dict, label: str) -> dict:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(default_data, f, indent=2)
         logger.info(f"Created default {label} at {path}")
-        return default_data.copy()
+        return json.loads(json.dumps(default_data))
 
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -159,7 +161,7 @@ def load_json_with_default(path: str, default_data: dict, label: str) -> dict:
         return user_data
     except Exception as exc:
         logger.error(f"Error reading {label} ({exc}); using built-in defaults")
-        return default_data.copy()
+        return json.loads(json.dumps(default_data))
 
 
 def load_config() -> dict:
@@ -175,8 +177,15 @@ def load_leds() -> dict:
         "not_connected": {**DEFAULT_LEDS["not_connected"], **raw.get("not_connected", {})},
         "connected_idle": {**DEFAULT_LEDS["connected_idle"], **raw.get("connected_idle", {})},
         "connected_default": {**DEFAULT_LEDS["connected_default"], **raw.get("connected_default", {})},
-        "rules": raw.get("rules", DEFAULT_LEDS["rules"]),
+        "rules": raw.get("rules", json.loads(json.dumps(DEFAULT_LEDS["rules"]))),
     }
+
+
+def save_leds(leds_data: dict) -> None:
+    os.makedirs(os.path.dirname(LEDS_PATH), exist_ok=True)
+    with open(LEDS_PATH, "w", encoding="utf-8") as f:
+        json.dump(leds_data, f, indent=2)
+    logger.info(f"Saved updated LED configuration to {LEDS_PATH}")
 
 
 def load_profile(profile_name: str) -> dict:
@@ -252,6 +261,303 @@ def evaluate_normalized_state(state: dict, leds_cfg: dict) -> dict:
     return leds_cfg.get("connected_default", DEFAULT_LEDS["connected_default"])
 
 
+def _virpil_to_hex(rgb) -> str:
+    r = max(0, min(3, int(rgb[0])))
+    g = max(0, min(3, int(rgb[1])))
+    b = max(0, min(3, int(rgb[2])))
+    return f"#{r * 85:02x}{g * 85:02x}{b * 85:02x}"
+
+
+def _virpil_fg_color(rgb) -> str:
+    r, g, b = int(rgb[0]), int(rgb[1]), int(rgb[2])
+    luminance = r * 0.299 + g * 0.587 + b * 0.114
+    return "#111111" if luminance >= 1.6 else "#f5f5f5"
+
+
+class ColorConfigDialog:
+    """Tkinter popup for configuring mode colors, blink flags, and ignore flags."""
+
+    def __init__(self, leds_cfg: dict, on_save_callback):
+        self.leds_cfg = json.loads(json.dumps(leds_cfg))
+        self.on_save_callback = on_save_callback
+        self.root = None
+        self._row_vars = []
+
+    def _open_palette_picker(self, parent_btn: tk.Button, current_rgb: list[int], on_picked):
+        picker = tk.Toplevel(self.root)
+        picker.title("Pick Virpil LED Color (0-3)")
+        picker.configure(bg="#1e1e22")
+        picker.resizable(False, False)
+        picker.transient(self.root)
+        picker.grab_set()
+
+        header = tk.Label(
+            picker,
+            text="Select a Virpil Hardware Color [R, G, B] (0 = Off, 3 = Max)",
+            bg="#1e1e22",
+            fg="#e6e6ea",
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=8,
+        )
+        header.pack(fill="x")
+
+        grid_frame = tk.Frame(picker, bg="#1e1e22", padx=10, pady=6)
+        grid_frame.pack()
+
+        # 64 valid Virpil hardware combinations arranged in an 8x8 grid
+        colors = [[r, g, b] for r in range(4) for g in range(4) for b in range(4)]
+        for idx, rgb in enumerate(colors):
+            row_i = idx // 8
+            col_i = idx % 8
+            hex_bg = _virpil_to_hex(rgb)
+            hex_fg = _virpil_fg_color(rgb)
+            is_current = list(current_rgb) == rgb
+            btn = tk.Button(
+                grid_frame,
+                text=f"{rgb[0]},{rgb[1]},{rgb[2]}",
+                width=5,
+                height=1,
+                bg=hex_bg,
+                fg=hex_fg,
+                activebackground=hex_bg,
+                activeforeground=hex_fg,
+                relief="solid" if is_current else "raised",
+                bd=2 if is_current else 1,
+                font=("Consolas", 8, "bold" if is_current else "normal"),
+                command=lambda c=rgb: (on_picked(c), picker.destroy()),
+            )
+            btn.grid(row=row_i, column=col_i, padx=2, pady=2)
+
+        picker.update_idletasks()
+        x = self.root.winfo_rootx() + 40
+        y = self.root.winfo_rooty() + 40
+        picker.geometry(f"+{x}+{y}")
+
+    def _build_ui(self):
+        self.root = tk.Tk()
+        self.root.title("LightFeedback — LED Mode Colors")
+        self.root.configure(bg="#18181b")
+        self.root.resizable(False, False)
+
+        title_lbl = tk.Label(
+            self.root,
+            text="Configure LED Color, Blink & Ignore per Mode",
+            bg="#18181b",
+            fg="#f4f4f5",
+            font=("Segoe UI", 11, "bold"),
+            anchor="w",
+        )
+        title_lbl.pack(fill="x", padx=16, pady=(14, 2))
+
+        sub_lbl = tk.Label(
+            self.root,
+            text="Click any color box to choose from Virpil's 64 hardware colors. Changes apply immediately on Save.",
+            bg="#18181b",
+            fg="#a1a1aa",
+            font=("Segoe UI", 9),
+            anchor="w",
+        )
+        sub_lbl.pack(fill="x", padx=16, pady=(0, 10))
+
+        table = tk.Frame(self.root, bg="#27272a", padx=12, pady=10)
+        table.pack(fill="both", expand=True, padx=16, pady=4)
+
+        headers = [("Mode / Telemetry State", 34, "w"), ("Color", 14, "center"), ("Blink", 8, "center"), ("Ignore", 8, "center")]
+        for col, (text, width, anchor) in enumerate(headers):
+            lbl = tk.Label(
+                table,
+                text=text,
+                width=width,
+                anchor=anchor,
+                bg="#27272a",
+                fg="#d4d4d8",
+                font=("Segoe UI", 9, "bold"),
+            )
+            lbl.grid(row=0, column=col, padx=4, pady=(0, 6), sticky="w" if anchor == "w" else "")
+
+        entries = [
+            ("not_connected", None, self.leds_cfg["not_connected"], False),
+            ("connected_idle", None, self.leds_cfg["connected_idle"], False),
+            ("connected_default", None, self.leds_cfg["connected_default"], False),
+        ]
+        for idx, rule in enumerate(self.leds_cfg.get("rules", [])):
+            entries.append(("rule", idx, rule, True))
+
+        for row_idx, (kind, rule_idx, item, can_ignore) in enumerate(entries, start=1):
+            name_str = item.get("name", "Unnamed")
+            rgb = [int(c) for c in item.get("color", [0, 0, 0])[:3]]
+            is_blink = str(item.get("mode", "fixed")).lower() == "blink"
+            is_ignore = bool(item.get("ignore", False))
+
+            name_lbl = tk.Label(
+                table,
+                text=name_str,
+                width=34,
+                anchor="w",
+                bg="#27272a",
+                fg="#f4f4f5",
+                font=("Segoe UI", 9),
+            )
+            name_lbl.grid(row=row_idx, column=0, padx=4, pady=4, sticky="w")
+
+            color_state = {"rgb": rgb}
+            hex_bg = _virpil_to_hex(rgb)
+            hex_fg = _virpil_fg_color(rgb)
+
+            color_btn = tk.Button(
+                table,
+                text=f"[{rgb[0]}, {rgb[1]}, {rgb[2]}]",
+                width=12,
+                bg=hex_bg,
+                fg=hex_fg,
+                activebackground=hex_bg,
+                activeforeground=hex_fg,
+                font=("Consolas", 9, "bold"),
+                relief="raised",
+                bd=2,
+            )
+
+            def make_picker_cmd(btn_ref, state_ref):
+                def _on_picked(new_rgb):
+                    state_ref["rgb"] = list(new_rgb)
+                    nbg = _virpil_to_hex(new_rgb)
+                    nfg = _virpil_fg_color(new_rgb)
+                    btn_ref.configure(
+                        text=f"[{new_rgb[0]}, {new_rgb[1]}, {new_rgb[2]}]",
+                        bg=nbg,
+                        fg=nfg,
+                        activebackground=nbg,
+                        activeforeground=nfg,
+                    )
+
+                return lambda: self._open_palette_picker(btn_ref, state_ref["rgb"], _on_picked)
+
+            color_btn.configure(command=make_picker_cmd(color_btn, color_state))
+            color_btn.grid(row=row_idx, column=1, padx=6, pady=4)
+
+            blink_var = tk.BooleanVar(value=is_blink)
+            blink_chk = tk.Checkbutton(
+                table,
+                variable=blink_var,
+                bg="#27272a",
+                activebackground="#27272a",
+                selectcolor="#18181b",
+            )
+            blink_chk.grid(row=row_idx, column=2, padx=4, pady=4)
+
+            ignore_var = tk.BooleanVar(value=is_ignore if can_ignore else False)
+            ignore_chk = tk.Checkbutton(
+                table,
+                variable=ignore_var,
+                bg="#27272a",
+                activebackground="#27272a",
+                selectcolor="#18181b",
+                state="normal" if can_ignore else "disabled",
+            )
+            ignore_chk.grid(row=row_idx, column=3, padx=4, pady=4)
+
+            self._row_vars.append((kind, rule_idx, color_state, blink_var, ignore_var, can_ignore))
+
+        btn_bar = tk.Frame(self.root, bg="#18181b")
+        btn_bar.pack(fill="x", padx=16, pady=(12, 16))
+
+        cancel_btn = tk.Button(
+            btn_bar,
+            text="Cancel",
+            width=12,
+            bg="#3f3f46",
+            fg="#f4f4f5",
+            activebackground="#52525b",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9),
+            relief="flat",
+            pady=5,
+            command=self.close,
+        )
+        cancel_btn.pack(side="right", padx=(8, 0))
+
+        save_btn = tk.Button(
+            btn_bar,
+            text="Save",
+            width=12,
+            bg="#16a34a",
+            fg="#ffffff",
+            activebackground="#15803d",
+            activeforeground="#ffffff",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            pady=5,
+            command=self._handle_save,
+        )
+        save_btn.pack(side="right")
+
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.update_idletasks()
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        ww = self.root.winfo_width()
+        wh = self.root.winfo_height()
+        self.root.geometry(f"+{(sw - ww) // 2}+{(sh - wh) // 2}")
+
+    def _apply_item_updates(self, item: dict, new_rgb: list[int], blink: bool, ignore: bool, can_ignore: bool):
+        item["color"] = list(new_rgb)
+        if blink:
+            item["mode"] = "blink"
+            item.setdefault("off_color", [0, 0, 0])
+            item.setdefault("on_sec", 0.4)
+            item.setdefault("off_sec", 0.4)
+        else:
+            item["mode"] = "fixed"
+
+        if can_ignore:
+            if ignore:
+                item["ignore"] = True
+            else:
+                item.pop("ignore", None)
+
+    def _handle_save(self):
+        for kind, rule_idx, color_state, blink_var, ignore_var, can_ignore in self._row_vars:
+            if kind == "rule":
+                target = self.leds_cfg["rules"][rule_idx]
+            else:
+                target = self.leds_cfg[kind]
+            self._apply_item_updates(
+                target,
+                color_state["rgb"],
+                bool(blink_var.get()),
+                bool(ignore_var.get()),
+                can_ignore,
+            )
+
+        try:
+            self.on_save_callback(self.leds_cfg)
+        except Exception as exc:
+            messagebox.showerror("Save Error", f"Failed saving config/leds.json:\n{exc}", parent=self.root)
+            return
+
+        self.close()
+
+    def focus(self):
+        if self.root is not None:
+            try:
+                self.root.after(0, lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force()))
+            except Exception:
+                pass
+
+    def close(self):
+        if self.root is not None:
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+            self.root = None
+
+    def run(self):
+        self._build_ui()
+        self.root.mainloop()
+
+
 class WindowsUsbWatcher:
     WM_DEVICECHANGE = 0x0219
     DBT_DEVNODES_CHANGED = 0x0007
@@ -319,13 +625,17 @@ class LightFeedbackController:
         self.rule_changed_event = threading.Event()
         self.state_lock = threading.Lock()
         self.hid_lock = threading.Lock()
+        self.ui_lock = threading.Lock()
 
         self.active_rule = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
         self.stick_count = 0
         self.last_rgb = (0, 0, 0)
         self.last_rule_name = None
+        self.game_connected = False
         self.has_received_frame = False
+        self.last_normalized_state = None
         self.icon = None
+        self.color_dialog = None
         self.usb_watcher = WindowsUsbWatcher(self._on_usb_hotplug)
 
         logger.info("=== LightFeedback Controller starting ===")
@@ -412,6 +722,17 @@ class LightFeedbackController:
         with self.state_lock:
             return self.active_rule.copy()
 
+    def _reapply_current_state(self):
+        self.last_rule_name = None
+        if not self.game_connected:
+            self.set_active_rule(self.leds.get("not_connected", DEFAULT_LEDS["not_connected"]))
+        elif not self.has_received_frame or self.last_normalized_state is None:
+            self.set_active_rule(self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"]))
+        else:
+            matched = evaluate_normalized_state(self.last_normalized_state, self.leds)
+            self.last_rule_name = matched.get("name", "Unknown")
+            self.set_active_rule(matched)
+
     def _interruptible_sleep(self, duration_sec: float) -> bool:
         deadline = time.monotonic() + max(0.05, duration_sec)
         while not self.stop_event.is_set():
@@ -459,7 +780,9 @@ class LightFeedbackController:
                 self._interruptible_sleep(0.25)
 
     def on_telemetry_frame(self, normalized: dict, raw_hex: str, raw_decoded: dict):
+        self.game_connected = True
         self.has_received_frame = True
+        self.last_normalized_state = normalized.copy()
         matched = evaluate_normalized_state(normalized, self.leds)
         rule_name = matched.get("name", "Unknown")
 
@@ -484,20 +807,21 @@ class LightFeedbackController:
 
     def on_game_connected(self, rpc_path: str):
         logger.info(f"Connected to {self.game_driver.name}: {rpc_path}")
-        if not self.has_received_frame:
-            idle_rule = self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"])
-            if self.last_rule_name != idle_rule.get("name"):
-                self.set_active_rule(idle_rule)
-                self.last_rule_name = idle_rule.get("name")
+        self.game_connected = True
+        self.has_received_frame = False
+        self.last_normalized_state = None
+        self.last_rule_name = None
+        idle_rule = self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"])
+        self.set_active_rule(idle_rule)
 
     def on_game_waiting(self, reason: str):
         if reason != "DISCONNECTED":
             logger.info(f"Waiting for {self.game_driver.name} ({reason})")
+        self.game_connected = False
         self.has_received_frame = False
-        disc_rule = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
-        if self.last_rule_name != disc_rule.get("name"):
-            self.set_active_rule(disc_rule)
-            self.last_rule_name = disc_rule.get("name")
+        self.last_normalized_state = None
+        self.last_rule_name = None
+        self.set_active_rule(self.leds.get("not_connected", DEFAULT_LEDS["not_connected"]))
 
     def run_led_test_worker(self):
         if self.testing_event.is_set():
@@ -524,6 +848,30 @@ class LightFeedbackController:
             self.rule_changed_event.set()
             logger.info("Finished LED test sequence")
 
+    def _on_dialog_saved(self, updated_leds: dict):
+        save_leds(updated_leds)
+        self.leds = load_leds()
+        self._reapply_current_state()
+        if self.icon:
+            self.icon.update_menu()
+
+    def _run_color_dialog_worker(self):
+        try:
+            dlg = ColorConfigDialog(self.leds, self._on_dialog_saved)
+            with self.ui_lock:
+                self.color_dialog = dlg
+            dlg.run()
+        finally:
+            with self.ui_lock:
+                self.color_dialog = None
+
+    def on_select_colors_clicked(self, icon, item):
+        with self.ui_lock:
+            if self.color_dialog is not None:
+                self.color_dialog.focus()
+                return
+        threading.Thread(target=self._run_color_dialog_worker, daemon=True).start()
+
     def on_test_clicked(self, icon, item):
         threading.Thread(target=self.run_led_test_worker, daemon=True).start()
 
@@ -538,13 +886,15 @@ class LightFeedbackController:
         self.profile = load_profile(self.config.get("active_profile", "sc_4x"))
         with self.hid_lock:
             self.joystick_drivers, self.game_driver = load_external_drivers(self.config, self.profile)
-        self.last_rule_name = None
-        self.refresh_joysticks(apply_current=True)
-        self.rule_changed_event.set()
+        self.refresh_joysticks(apply_current=False)
+        self._reapply_current_state()
 
     def on_exit_clicked(self, icon, item):
         logger.info("=== LightFeedback exiting ===")
         self.stop_event.set()
+        with self.ui_lock:
+            if self.color_dialog is not None:
+                self.color_dialog.close()
         with self.hid_lock:
             for drv in self.joystick_drivers:
                 try:
@@ -576,6 +926,7 @@ class LightFeedbackController:
         menu = pystray.Menu(
             pystray.MenuItem(self._status_label, None, enabled=False),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Select Colors...", self.on_select_colors_clicked),
             pystray.MenuItem("Test LEDs", self.on_test_clicked),
             pystray.MenuItem("Reload Joysticks", self.on_reload_joysticks_clicked),
             pystray.MenuItem("Reload Config, LEDs & Drivers", self.on_reload_all_clicked),
