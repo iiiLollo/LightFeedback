@@ -13,9 +13,9 @@ Supports single-stick (HOTAS) and dual-stick (HOSAS) setups across **MongoosT-50
 | **Star Citizen Closed** | Pulsing Dim White (`2s` on / `2s` off) | `[1, 1, 1]` / `[0, 0, 0]` |
 | **On Foot / Unseated** | Solid Green | `[0, 3, 0]` |
 | **Ship — NAV Mode** | Solid Blue | `[0, 0, 3]` |
-| **Ship — Quantum Spooled** | Pulsing Cyan / Blue (`0.4s` on / `0.4s` off) | `[0, 3, 3]` / `[0, 0, 3]` |
 | **Ship — SCM Mode** | Solid Red | `[3, 0, 0]` |
-| **Ship — SCM (Weapons / Shields Offline)** | Pulsing Bright / Dim Red (`0.6s` on / `0.6s` off) | `[3, 0, 0]` / `[1, 0, 0]` |
+| **Ship — Weapons / Shields Offline** *(SCM)* | Pulsing Red (`0.6s` on / `0.6s` off) | `[3, 0, 0]` / `[1, 0, 0]` |
+| **Ship — Quantum Spooled** *(NAV)* | Pulsing Cyan / Blue (`0.4s` on / `0.4s` off) | `[0, 3, 3]` / `[0, 0, 3]` |
 | **Ship — Landing Gear Moving** | Fast-Blinking Amber (`0.35s` on / `0.35s` off) | `[3, 2, 0]` / `[0, 0, 0]` |
 | **Ship — Landing Gear Down** *(any mode)* | Solid Amber | `[3, 2, 0]` |
 
@@ -23,9 +23,9 @@ Supports single-stick (HOTAS) and dual-stick (HOSAS) setups across **MongoosT-50
 
 ## Quick Start (Windows)
 
-1. **Download & Extract:** Download the latest `LightFeedback-Windows.zip` from the **[Releases](../../releases)** page and extract `SC-Virpil-LED.exe`, `config/`, `drivers/`, and `profiles/` into a folder (e.g., `C:\utils\LightFeedback\`).
+1. **Download & Extract:** Download the latest `LightFeedback-Windows.zip` from the **[Releases](../../releases)** page and extract `LightFeedback.exe`, `config/`, `drivers/`, and `profiles/` into a folder (e.g., `C:\utils\LightFeedback\`).
 2. **Enable Star Citizen Telemetry:** Turn on Star Citizen's local gRPC server (instructions below).
-3. **Run `SC-Virpil-LED.exe`:** A glowing status icon will appear in your Windows system tray.
+3. **Run `LightFeedback.exe`:** A glowing status icon will appear in your Windows system tray.
 4. **Tray Controls:** Right-click the tray icon anytime to **Test LEDs**, **Reload Joysticks**, **Reload Config, LEDs & Drivers**, or **Exit**.
 
 > **Note:** Because this is an unsigned community utility, Windows SmartScreen may show an *Unknown Publisher* prompt on first launch. Click **More info → Run anyway**, or build from source below.
@@ -79,9 +79,9 @@ After editing `config/leds.json`, right-click the tray icon and select **Reload 
 git clone https://github.com/iiiLollo/LightFeedback.git
 cd LightFeedback
 pip install -r requirements.txt pyinstaller
-pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid --collect-all grpc controller_sc_led.py
+pyinstaller --onefile --noconsole --name "LightFeedback" --collect-all hid --collect-all grpc controller_sc_led.py
 ```
-The compiled binary will appear at `dist/SC-Virpil-LED.exe`.
+The compiled binary will appear at `dist/LightFeedback.exe`.
 
 ---
 
