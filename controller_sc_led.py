@@ -371,8 +371,9 @@ def _apply_effect_to_rule(rule: dict, effect: str) -> None:
 
 
 class ColorEditorWindow:
-    def __init__(self, leds_cfg: dict, on_save_callback, on_test_callback, on_close_callback):
+    def __init__(self, leds_cfg: dict, status_text: str, on_save_callback, on_test_callback, on_close_callback):
         self.leds_cfg = json.loads(json.dumps(leds_cfg))
+        self.status_text = status_text
         self.on_save_callback = on_save_callback
         self.on_test_callback = on_test_callback
         self.on_close_callback = on_close_callback
@@ -489,6 +490,14 @@ class ColorEditorWindow:
             fg="#f4f4f5",
             font=("Segoe UI", 11, "bold"),
         ).pack(anchor="w")
+
+        tk.Label(
+            header_frame,
+            text=self.status_text,
+            bg="#18181b",
+            fg="#4ade80" if "0 Joystick" not in self.status_text else "#f87171",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor="w", pady=(2, 0))
 
         table = tk.Frame(self.root, bg="#27272a", bd=1, relief="solid")
         table.pack(fill="both", padx=16, pady=6)
@@ -684,10 +693,31 @@ class LightFeedbackController:
         self.usb_watcher = WindowsUsbWatcher(self._on_usb_hotplug)
         self.icon = None
 
-    def _on_usb_hotplug(self):
-        if not self.running:
-            return
-        logger.info("USB device change detected; refreshing joystick device cache...")
+    def get_joystick_status_text(self) -> str:
+        total = 0
+        details = []
+        for drv in self.joystick_drivers:
+            devs = getattr(drv, "cached_devices", None)
+            if devs is None:
+                try:
+                    devs = drv.refresh_devices()
+                except Exception:
+                    devs = []
+            count = len(devs) if isinstance(devs, (list, tuple, set, dict)) else 0
+            total += count
+            if count > 0:
+                details.append(f"{drv.name}: {count}")
+        if total == 0:
+            return "Joysticks: 0 Connected"
+        suffix = f" ({", ".join(details)})" if details else ""
+        return f"Joysticks: {total} Connected{suffix}"
+
+    def _update_tray_tooltip(self):
+        if self.icon:
+            self.icon.title = f"LightFeedback ({self.game_driver.name}) — {self.get_joystick_status_text()}"
+
+    def reload_joysticks(self, icon=None, item=None):
+        logger.info("Refreshing joystick device cache...")
         for drv in self.joystick_drivers:
             try:
                 drv.refresh_devices()
@@ -696,6 +726,12 @@ class LightFeedbackController:
         with self.state_lock:
             self.last_sent_color = None
         self.rule_changed_event.set()
+        self._update_tray_tooltip()
+
+    def _on_usb_hotplug(self):
+        if not self.running:
+            return
+        self.reload_joysticks()
 
     def apply_color_to_sticks(self, rgb: list[int], force: bool = False):
         rgb_tuple = tuple(rgb)
@@ -829,8 +865,7 @@ class LightFeedbackController:
         with self.state_lock:
             self.last_sent_color = None
         self.rule_changed_event.set()
-        if self.icon:
-            self.icon.title = f"LightFeedback ({self.game_driver.name})"
+        self._update_tray_tooltip()
 
     def _on_editor_saved(self, updated_leds: dict):
         save_leds(updated_leds)
@@ -848,6 +883,7 @@ class LightFeedbackController:
                 return
             editor = ColorEditorWindow(
                 leds_cfg=self.leds,
+                status_text=self.get_joystick_status_text(),
                 on_save_callback=self._on_editor_saved,
                 on_test_callback=self.test_leds,
                 on_close_callback=self._on_editor_closed,
@@ -911,6 +947,7 @@ class LightFeedbackController:
 
         menu = pystray.Menu(
             pystray.MenuItem("Select Colors...", self.open_color_editor, default=True),
+            pystray.MenuItem("Reload Joysticks", self.reload_joysticks),
             pystray.MenuItem("Reload Config", self.reload_config),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Exit", self.quit_app),
@@ -918,7 +955,7 @@ class LightFeedbackController:
         self.icon = pystray.Icon(
             "LightFeedback",
             self.create_tray_image(),
-            f"LightFeedback ({self.game_driver.name})",
+            f"LightFeedback ({self.game_driver.name}) — {self.get_joystick_status_text()}",
             menu,
         )
 
