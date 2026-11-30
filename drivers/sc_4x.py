@@ -144,13 +144,13 @@ class StarCitizen4xDriver(GameDriver):
             response_deserializer=lambda raw: raw,
         )
 
-        notified = False
+        # Wait until gRPC channel socket actually connects to localhost:2942
+        grpc.channel_ready_future(channel).result(timeout=2.0)
+        on_connected(rpc_path)
+
         for raw_response in stub(b""):
             if stop_event.is_set():
                 break
-            if not notified:
-                on_connected(rpc_path)
-                notified = True
 
             try:
                 decoded = _decode_proto_fields(raw_response)
@@ -178,6 +178,12 @@ class StarCitizen4xDriver(GameDriver):
                 try:
                     self._stream_rpc(channel, rpc_path, on_frame, on_connected, stop_event)
                     connected = True
+                    break
+                except grpc.FutureTimeoutError:
+                    now = time.time()
+                    if now - last_wait_log > 30:
+                        on_waiting("CONNECT_TIMEOUT")
+                        last_wait_log = now
                     break
                 except grpc.RpcError as exc:
                     if exc.code() == grpc.StatusCode.UNIMPLEMENTED:

@@ -106,11 +106,11 @@ class VirpilDriver(JoystickDriver):
         pkt_len = int(proto.get("packet_length", 38))
         packet = bytearray(pkt_len)
         if pkt_len >= 1:
-            packet = int(proto.get("report_id", 2)) & 0xFF
+            packet[0] = int(proto.get("report_id", 2)) & 0xFF
         if pkt_len >= 2:
-            packet = int(proto.get("command_id", 101)) & 0xFF
+            packet[1] = int(proto.get("command_id", 101)) & 0xFF
         if pkt_len >= 3:
-            packet = int(proto.get("sub_command", 0)) & 0xFF
+            packet[2] = int(proto.get("sub_command", 0)) & 0xFF
 
         for offset in proto.get("color_byte_offsets", list(range(2, 37))):
             idx = int(offset)

@@ -43,11 +43,13 @@ DEFAULT_CONFIG = {
 DEFAULT_LEDS = {
     "not_connected": {
         "name": "Not Connected",
-        "mode": "blink",
+        "mode": "fixed",
         "color": [1, 1, 1],
-        "off_color": [0, 0, 0],
-        "on_sec": 2.0,
-        "off_sec": 2.0,
+    },
+    "connected_idle": {
+        "name": "Connected (Waiting for Telemetry)",
+        "mode": "fixed",
+        "color": [0, 1, 0],
     },
     "connected_default": {
         "name": "Connected (Default / On Foot)",
@@ -159,6 +161,7 @@ def load_leds() -> dict:
     raw = load_json_with_default(LEDS_PATH, DEFAULT_LEDS, "config/leds.json")
     return {
         "not_connected": {**DEFAULT_LEDS["not_connected"], **raw.get("not_connected", {})},
+        "connected_idle": {**DEFAULT_LEDS["connected_idle"], **raw.get("connected_idle", {})},
         "connected_default": {**DEFAULT_LEDS["connected_default"], **raw.get("connected_default", {})},
         "rules": raw.get("rules", DEFAULT_LEDS["rules"]),
     }
@@ -422,7 +425,7 @@ class LightFeedbackController:
             rule = self.get_active_rule()
             mode = str(rule.get("mode", "fixed")).lower()
             name = rule.get("name", "Active")
-            color = rule.get("color", [0, 0, 0])
+            color = rule.get("color", [1, 1, 1])
 
             if mode == "blink":
                 off_color = rule.get("off_color", [0, 0, 0])
@@ -466,6 +469,7 @@ class LightFeedbackController:
     def on_game_connected(self, rpc_path: str):
         logger.info(f"Connected to {self.game_driver.name}: {rpc_path}")
         self.last_rule_name = None
+        self.set_active_rule(self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"]))
 
     def on_game_waiting(self, reason: str):
         if reason != "DISCONNECTED":
@@ -481,24 +485,21 @@ class LightFeedbackController:
         step_sec = float(self.config.get("timings", {}).get("test_step_sec", 1.5))
 
         try:
-            items = [self.leds.get("connected_default", DEFAULT_LEDS["connected_default"])] + self.leds.get("rules", [])
+            items = [
+                self.leds.get("not_connected", DEFAULT_LEDS["not_connected"]),
+                self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"]),
+                self.leds.get("connected_default", DEFAULT_LEDS["connected_default"]),
+            ] + self.leds.get("rules", [])
             for rule in items:
                 if self.stop_event.is_set():
                     return
-                self.apply_rgb(rule.get("color", [0, 0, 0]), f"Test: {rule.get('name', 'Rule')}")
+                self.apply_rgb(rule.get("color", [1, 1, 1]), f"Test: {rule.get('name', 'Rule')}")
                 if self.stop_event.wait(step_sec):
                     return
-
-            disc = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
-            for _ in range(2):
-                if self.stop_event.is_set():
-                    return
-                self.apply_rgb(disc.get("color", [1, 1, 1]), "Test: Blink ON")
-                if self.stop_event.wait(float(disc.get("on_sec", 2.0))):
-                    return
-                self.apply_rgb(disc.get("off_color", [0, 0, 0]), "Test: Blink OFF")
-                if self.stop_event.wait(float(disc.get("off_sec", 2.0))):
-                    return
+                if str(rule.get("mode", "fixed")).lower() == "blink":
+                    self.apply_rgb(rule.get("off_color", [0, 0, 0]), f"Test: {rule.get('name', 'Rule')} (Off)")
+                    if self.stop_event.wait(step_sec):
+                        return
         finally:
             self.testing_event.clear()
             self.rule_changed_event.set()
@@ -543,7 +544,7 @@ class LightFeedbackController:
         icon.visible = True
         self.usb_watcher.attach_to_pystray(icon)
         rule = self.get_active_rule()
-        self.apply_rgb(rule.get("color", [0, 0, 0]), rule.get("name", "Not Connected"))
+        self.apply_rgb(rule.get("color", [1, 1, 1]), rule.get("name", "Not Connected"))
 
     def run(self):
         threading.Thread(target=self.led_render_loop, daemon=True).start()

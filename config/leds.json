@@ -1,19 +1,21 @@
 {
   "not_connected": {
     "name": "Not Connected",
-    "mode": "blink",
+    "mode": "fixed",
     "color": [
       1,
       1,
       1
-    ],
-    "off_color": [
+    ]
+  },
+  "connected_idle": {
+    "name": "Connected (Waiting for Telemetry)",
+    "mode": "fixed",
+    "color": [
       0,
-      0,
+      1,
       0
-    ],
-    "on_sec": 2.0,
-    "off_sec": 2.0
+    ]
   },
   "connected_default": {
     "name": "Connected (Default / On Foot)",
