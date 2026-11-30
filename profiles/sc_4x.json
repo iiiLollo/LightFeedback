@@ -18,18 +18,26 @@
       "default": "up"
     },
     "master_mode": {
-      "path": "f3.f2.f7.f4",
+      "path": "f3.f2.f7.f6",
       "cases": {
-        "2": "NAV",
-        "1": "SCM"
+        "1": "NAV",
+        "2": "SCM"
       },
       "default": "SCM"
     },
-    "weapons_shields": {
-      "path": "f3.f2.f7.f6",
+    "shields_state": {
+      "path": "f3.f2.f7.f4",
       "cases": {
-        "1": "offline",
-        "2": "active"
+        "1": "active",
+        "2": "offline"
+      },
+      "default": "active"
+    },
+    "weapons_state": {
+      "path": "f3.f2.f7.f2",
+      "cases": {
+        "4": "active",
+        "2": "offline"
       },
       "default": "active"
     },

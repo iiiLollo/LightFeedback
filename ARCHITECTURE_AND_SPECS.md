@@ -1,81 +1,103 @@
-# LightFeedback v2.0 — Architecture, Hardware Protocol & Telemetry Specs
+# LightFeedback v2.0 — Architecture & Technical Specifications
 
-**Repository:** `https://github.com/iiiLollo/LightFeedback`  
-**Branches:** `main` (`v1.0.2` stable monolith) | `2.0` (modular plugin architecture)
+## 1. System Overview
 
----
-
-## 1. Four-Layer Modular Plugin Architecture (v2.0)
-
-`LightFeedback v2.0` decouples hardware drivers, game telemetry parsers, and visual LED rules so Star Citizen patches (`4.x` -> `5.x`) or new joystick drivers never force an `.exe` rebuild:
+**LightFeedback** is a decoupled, event-driven Windows system-tray daemon written in Python 3.12. It separates **core orchestration** (`controller_sc_led.py`), **hardware transport** (`drivers/virpil.py`), **game telemetry decoding** (`drivers/sc_4x.py`), **schema mapping** (`profiles/sc_4x.json`), and **user lighting rules** (`config/leds.json`) so any layer can be updated or hot-reloaded at runtime without recompiling `LightFeedback.exe`.
 
 ```text
-LightFeedback/
-├── LightFeedback.exe          # Core controller, system tray UI, USB watcher & plugin loader
-├── ARCHITECTURE_AND_SPECS.md  # Technical architecture & protocol reference
-├── config/
-│   ├── config.json            # Runtime settings (active_game, active_profile, debug)
-│   └── leds.json              # Game- & version-agnostic LED rules, colors, & priorities
-├── drivers/
-│   ├── __init__.py
-│   ├── base.py                # Abstract JoystickDriver & GameDriver interfaces
-│   ├── virpil.py              # Self-contained Virpil HID proxy (cached paths & 38-byte packets)
-│   └── sc_4x.py               # SC 4.x gRPC + protobuf decoder -> normalized semantic state
-└── profiles/
-    └── sc_4x.json             # Pure SC 4.x protobuf field-to-state map (no RGB colors)
+┌────────────────────────┐     gRPC (localhost:2942)     ┌─────────────────────────┐
+│   Star Citizen 4.x     │ ────────────────────────────► │   drivers/sc_4x.py      │
+│ GameTelemetryService   │   Raw Protobuf Frames         │ (StarCitizen4xDriver)   │
+└────────────────────────┘                               └───────────┬─────────────┘
+                                                                     │ Normalizes via
+                                                                     │ profiles/sc_4x.json
+                                                                     ▼
+┌────────────────────────┐     WM_DEVICECHANGE           ┌─────────────────────────┐
+│  Windows OS USB Stack  │ ────────────────────────────► │  controller_sc_led.py   │
+│ (Hotplug Notifications)│   Debounced (0.75s)           │ (LightFeedbackController)│
+└────────────────────────┘                               └───────────┬─────────────┘
+                                                                     │ Evaluates rules in
+                                                                     │ config/leds.json
+                                                                     ▼
+┌────────────────────────┐     USB HID Feature Report    ┌─────────────────────────┐
+│ Virpil Alpha Grip(s)   │ ◄──────────────────────────── │   drivers/virpil.py     │
+│ (VID 0x3344 / 0xff00)  │   38-byte Packet (Cmd 0x65)   │   (VirpilDriver)        │
+└────────────────────────┘                               └─────────────────────────┘
 ```
 
-### Layer Contracts
-1. **Core Controller (`controller_sc_led.py`):**
-   * Completely hardware- and game-agnostic: loads `config/config.json`, `config/leds.json`, `profiles/<active_profile>.json`, and dynamically imports external `.py` drivers from `drivers/` via `importlib`.
-   * Evaluates `config/leds.json` rules by `priority` (highest first) against normalized state dictionaries, with 3 fallback tiers: `not_connected` -> `rules` -> `connected_default`.
-   * **Interruptible Render Loop:** Uses `rule_changed_event` to immediately wake the LED render thread on state transitions instead of waiting out long blink cycles.
-   * **USB Hotplug Watcher (`WindowsUsbWatcher`):** Subclasses `pystray`'s Win32 window procedure (`WM_DEVICECHANGE` / `DBT_DEVNODES_CHANGED`) via `ctypes` (zero external dependencies) with a `0.75s` debounce to automatically rescan joysticks when USB devices are plugged or unplugged.
-   * Keeps `lightfeedback.log` and `telemetry_dump.jsonl` completely silent unless `"debug": true` in `config/config.json` (errors always log).
-2. **Hardware Proxy (`drivers/virpil.py`):**
-   * Implements `JoystickDriver` (`supported_vids = [0x3344]`, `refresh_devices()`, `scan_and_apply(r, g, b)`, and `shutdown()`).
-   * Owns Virpil VID (`0x3344`) and `0x65` HID protocol defaults internally, while supporting optional overrides under `config["drivers"]["virpil"]` (or legacy top-level keys) in `config/config.json`.
-   * **Cached HID Enumeration:** Scans USB VID/PID interfaces (`usage_page 0xFF00`) only at startup, on USB hotplug events, or when triggered from the system tray menu (**Reload Joysticks** / **Reload Config, LEDs & Drivers**). Subsequent color updates and blink cycles write directly to cached HID paths with zero bus-enumeration overhead.
-3. **Game Telemetry Driver (`drivers/sc_4x.py`):**
-   * Implements `GameDriver.stream(...)` and houses the built-in `FALLBACK_PROFILE` for Star Citizen `4.x`.
-   * Connects to `localhost:2942`, streams raw protobuf wire bytes from `/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream`, decodes field tags (`f1`, `f2`, `f3`...), and applies `profiles/sc_4x.json` to emit normalized semantic keys (`in_vehicle`, `gear_state`, `master_mode`, `weapons_shields`, `quantum_spool`).
-4. **Agnostic Visual Config (`config/leds.json`) & Wire Map (`profiles/sc_4x.json`):**
-   * `profiles/sc_4x.json` maps raw protobuf paths to normalized states (`"up"`, `"moving"`, `"down"`, `"SCM"`, `"NAV"`, `"active"`, `"offline"`, `"spooled"`).
-   * `config/leds.json` maps normalized states to LED `mode` (`"fixed"` or `"blink"`), RGB values (`0..3`), blink timings, and rule `priority`.
+---
+
+## 2. Directory & Module Responsibilities
+
+| Path | Role | Key Responsibilities |
+| :--- | :--- | :--- |
+| `controller_sc_led.py` | Core Orchestrator & Tray UI | Loads configs/profiles, dynamically imports `drivers/*.py`, manages `pystray` icon/menu, attaches `WindowsUsbWatcher`, runs interruptible LED render loop, and evaluates `config/leds.json` rules. Zero hardware or game-specific field knowledge. |
+| `drivers/base.py` | Abstract Driver Contracts | Defines `JoystickDriver` (`supported_vids`, `refresh_devices`, `scan_and_apply`, `shutdown`) and `GameDriver` (`stream`). |
+| `drivers/virpil.py` | Virpil USB HID Driver | Encapsulates VID `0x3344`, usage page `0xff00` filtering, cached device path enumeration, and 38-byte HID feature report construction (`Report ID 0x02`, `Command 0x65`). |
+| `drivers/sc_4x.py` | Star Citizen 4.x gRPC Driver | Probing `grpc.channel_ready_future` for immediate game-launch detection, wire-level protobuf varint/length-delimited decoding (no `.proto` dependency), and path-based normalization. |
+| `profiles/sc_4x.json` | Telemetry Schema Mapping | Maps raw protobuf field paths (`f3.f2.f7.*`, `f3.f2.f8.*`) to semantic keys (`in_vehicle`, `gear_state`, `master_mode`, `shields_state`, `weapons_state`, `quantum_spool`). |
+| `config/leds.json` | User LED Rules & States | Defines `not_connected`, `connected_idle`, `connected_default`, and priority-sorted `rules` with optional `"ignore": true` flags. |
+| `config/config.json` | Runtime Settings | Auto-created on first run (`active_game`, `active_profile`, `grpc_target`, `debug`, `timings`). Excluded from release zips. |
 
 ---
 
-## 2. Verified Virpil USB HID Protocol (`VPC-JOY-20261027`)
+## 3. Connection & Telemetry Lifecycle (3-Tier Connection Model)
 
-* **Vendor ID (VID):** `0x3344`
-* **Verified Devices:**
-  * `R-VPC Stick WarBRD` — **PID:** `0x40CC`
-  * `VPC Stick MT-50CM2` — **PID:** `0x012F`
-* **Target HID Interface:** Vendor interface **`usage_page = 0xFF00`** (`interface_number = 1`). Never write LED reports to `usage_page = 0x01`.
-* **38-Byte Feature Report (`Command 101` / `0x65`):**
-  * Byte `0`: `0x02` (Report ID)
-  * Byte `1`: `0x65` (`101` = All RGB LEDs)
-  * Bytes `2..36`: `0x80 | ((b & 0x03) << 4) | ((g & 0x03) << 2) | (r & 0x03)`
-  * Byte `37`: `0xF0` (`240` terminator)
+`StarCitizen4xDriver.stream()` and `LightFeedbackController` distinguish between three baseline connection phases before vehicle rules apply:
 
----
-
-## 3. Star Citizen 4.x Telemetry Map (`profiles/sc_4x.json`)
-
-* **Endpoint:** `localhost:2942` (`GRPC_CLIENT_SERVER_ENABLED=true`)
-* **RPC Path:** `/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream` (server reflection is `UNIMPLEMENTED`; stream raw wire bytes directly).
-* **Verified Protobuf Paths:**
-  * `f3` (exists) -> `in_vehicle: true` (`f3` absent -> `in_vehicle: false` / On Foot)
-  * `f3.f2.f8.f1.f2` -> `gear_state`: `1` = `"up"`, `2` = `"moving"`, `3` = `"down"`
-  * `f3.f2.f7.f4` -> `master_mode`: `1` = `"SCM"`, `2` = `"NAV"`
-  * `f3.f2.f7.f6` -> `weapons_shields`: `1` = `"offline"`, `2` = `"active"`
-  * `f3.f2.f7.f7` -> `quantum_spool`: `4` = `"spooled"`
+1. **Game Closed (`not_connected`)**:
+   * `grpc.channel_ready_future(channel).result(timeout=2.0)` times out (`grpc.FutureTimeoutError`).
+   * Controller activates `not_connected` (**Steady Dim White** `[1, 1, 1]`).
+2. **Game Open / Main Menu (`connected_idle`)**:
+   * Star Citizen's gRPC server opens `localhost:2942`, so `channel_ready_future` succeeds immediately before any shard telemetry frame is emitted.
+   * `on_connected` fires with `has_received_frame = False`, activating `connected_idle` (**Steady Dim Green** `[0, 1, 0]`).
+3. **Spawned in Shard (`connected_default` / Active Vehicle Rules)**:
+   * On the first `TelemetryStream` frame, `has_received_frame` flips to `True`.
+   * If `in_vehicle` is `false` (On Foot or returned to Main Menu while `f6` snapshot persists), `connected_default` (**Steady Bright Green** `[0, 3, 0]`) is applied.
+   * If `in_vehicle` is `true`, priority-sorted rules in `config/leds.json` are evaluated.
+4. **Game Exit**:
+   * When the gRPC stream terminates or raises `StatusCode.UNAVAILABLE`, `on_waiting("DISCONNECTED")` resets `has_received_frame = False` and immediately reverts the grips to `not_connected` (**Steady Dim White** `[1, 1, 1]`).
 
 ---
 
-## 4. Playbook: Adding Star Citizen `5.x` Support (Zero `.exe` Rebuild)
+## 4. Verified Star Citizen 4.x Protobuf Field Map (`profiles/sc_4x.json`)
 
-1. Set `"debug": true` in `config/config.json` and click **Reload Config, LEDs & Drivers**.
-2. Record 30 seconds in `telemetry_dump.jsonl` (On Foot -> SCM -> NAV -> Gear Moving -> Gear Down), then set `"debug": false`.
-3. Create `profiles/sc_5x.json` (and `drivers/sc_5x.py` if CIG changes the transport/RPC) mapping the new `f`-paths to the exact same normalized keys (`in_vehicle`, `gear_state`, `master_mode`, `weapons_shields`, `quantum_spool`).
-4. Set `"active_game": "sc_5x"` and `"active_profile": "sc_5x"` in `config/config.json`—`config/leds.json` works unchanged.
+Decoded via wire-level parser (`_decode_proto_fields` in `drivers/sc_4x.py`):
+
+| Semantic Key | Protobuf Path | Raw Values | Normalized Output | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| `in_vehicle` | `f3` | Object present / missing | `true` / `false` | `f3` is emitted only while seated in a vehicle/ship. |
+| `gear_state` | `f3.f2.f8.f1.f2` | `"2"`, `"3"`, other | `"moving"`, `"down"`, `"up"` | Landing gear animation and lock state. |
+| `master_mode` | `f3.f2.f7.f6` | `"2"`, `"1"` | `"SCM"`, `"NAV"` | Standard Combat Mode vs. Navigation Mode. |
+| `shields_state` | `f3.f2.f7.f4` | `"1"`, `"2"` | `"active"`, `"offline"` | Ship shield generator power/online state. |
+| `weapons_state` | `f3.f2.f7.f2` | `"4"`, `"2"` | `"active"`, `"offline"` | Ship weapons power/online state. |
+| `quantum_spool` | `f3.f2.f7.f7` | `"4"`, `"1"` | `"spooled"`, `"idle"` | `4` when Quantum Drive is spooled and ready to jump in NAV. |
+
+---
+
+## 5. Rule Evaluation & `"ignore"` Flag (`config/leds.json`)
+
+`evaluate_normalized_state(state, leds_cfg)` in `controller_sc_led.py`:
+1. Sorts `leds_cfg["rules"]` in descending order by `priority` (integer).
+2. Skips any rule where `bool(rule.get("ignore", False))` is `True`.
+3. Checks whether all key-value pairs in `rule["when"]` match the normalized telemetry dictionary.
+4. Returns the first matching rule, or falls back to `connected_default`.
+5. `run_led_test_worker()` also filters out `"ignore": true` rules so **Test LEDs** previews only active configurations.
+
+---
+
+## 6. Virpil USB HID Protocol & Hotplug Architecture
+
+### Packet Structure (`drivers/virpil.py`)
+* **Target Interface:** Vendor ID `0x3344`, preferring vendor-defined HID usage page `0xff00` (deduplicated per `(product_id, serial_number)` so dual Constellation Alpha grips are both addressed once).
+* **Report Format (38 bytes):**
+  * Byte `0`: `0x02` (`report_id`)
+  * Byte `1`: `0x65` (`command_id = 101`)
+  * Byte `2`: `0x00` (`sub_command`)
+  * Bytes `2..36`: Color byte `0x80 | ((b & 0x03) << 4) | ((g & 0x03) << 2) | (r & 0x03)`
+  * Byte `37`: `0xF0` (`terminator = 240`)
+
+### Cached Enumeration & Windows USB Watcher
+* `VirpilDriver.refresh_devices()` enumerates HID interfaces once at startup and caches valid device paths in memory, eliminating per-tick `hid.enumerate()` bus polling.
+* `WindowsUsbWatcher` subclasses the hidden `pystray` Win32 window (`GWLP_WNDPROC`) to listen for `WM_DEVICECHANGE` (`0x0219`) / `DBT_DEVNODES_CHANGED` (`0x0007`), triggering a debounced (`0.75s`) `refresh_joysticks()` scan whenever USB devices are plugged or unplugged.
+* If a cached HID handle raises `OSError` on write, `VirpilDriver` automatically drops that stale path and updates the tray stick counter.

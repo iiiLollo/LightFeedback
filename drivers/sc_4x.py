@@ -17,8 +17,9 @@ FALLBACK_PROFILE = {
     "mappings": {
         "in_vehicle": {"path": "f3", "op": "exists"},
         "gear_state": {"path": "f3.f2.f8.f1.f2", "cases": {"2": "moving", "3": "down"}, "default": "up"},
-        "master_mode": {"path": "f3.f2.f7.f4", "cases": {"2": "NAV", "1": "SCM"}, "default": "SCM"},
-        "weapons_shields": {"path": "f3.f2.f7.f6", "cases": {"1": "offline", "2": "active"}, "default": "active"},
+        "master_mode": {"path": "f3.f2.f7.f6", "cases": {"1": "NAV", "2": "SCM"}, "default": "SCM"},
+        "shields_state": {"path": "f3.f2.f7.f4", "cases": {"1": "active", "2": "offline"}, "default": "active"},
+        "weapons_state": {"path": "f3.f2.f7.f2", "cases": {"4": "active", "2": "offline"}, "default": "active"},
         "quantum_spool": {"path": "f3.f2.f7.f7", "cases": {"4": "spooled"}, "default": "idle"},
     },
 }
@@ -119,7 +120,6 @@ class StarCitizen4xDriver(GameDriver):
         self.profile = profile if profile and "mappings" in profile else FALLBACK_PROFILE.copy()
 
     def normalize(self, decoded: dict) -> dict:
-        """Applies profiles/sc_4x.json mappings to produce standard semantic state."""
         mappings = self.profile.get("mappings", {})
         state = {}
 
@@ -144,14 +144,9 @@ class StarCitizen4xDriver(GameDriver):
             response_deserializer=lambda raw: raw,
         )
 
-        # Wait until gRPC channel socket actually connects to localhost:2942
-        grpc.channel_ready_future(channel).result(timeout=2.0)
-        on_connected(rpc_path)
-
         for raw_response in stub(b""):
             if stop_event.is_set():
                 break
-
             try:
                 decoded = _decode_proto_fields(raw_response)
             except Exception:
@@ -169,21 +164,28 @@ class StarCitizen4xDriver(GameDriver):
 
         while not stop_event.is_set():
             target = self.config.get("grpc_target", "localhost:2942")
-            connected = False
+            channel = grpc.insecure_channel(target)
+            try:
+                grpc.channel_ready_future(channel).result(timeout=1.5)
+            except Exception:
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+                on_waiting("DISCONNECTED")
+                if stop_event.wait(1.0):
+                    break
+                continue
+
+            on_connected(target)
+            connected_ok = False
 
             for rpc_path in rpc_paths:
                 if stop_event.is_set():
                     break
-                channel = grpc.insecure_channel(target)
                 try:
                     self._stream_rpc(channel, rpc_path, on_frame, on_connected, stop_event)
-                    connected = True
-                    break
-                except grpc.FutureTimeoutError:
-                    now = time.time()
-                    if now - last_wait_log > 30:
-                        on_waiting("CONNECT_TIMEOUT")
-                        last_wait_log = now
+                    connected_ok = True
                     break
                 except grpc.RpcError as exc:
                     if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
@@ -196,13 +198,13 @@ class StarCitizen4xDriver(GameDriver):
                 except Exception as exc:
                     logger.error(f"SC 4.x telemetry error on {rpc_path}: {exc}")
                     break
-                finally:
-                    try:
-                        channel.close()
-                    except Exception:
-                        pass
 
-            if not connected and not stop_event.is_set():
+            try:
+                channel.close()
+            except Exception:
+                pass
+
+            if not connected_ok and not stop_event.is_set():
                 on_waiting("DISCONNECTED")
                 if stop_event.wait(1.0):
                     break

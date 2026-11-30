@@ -37,7 +37,7 @@
       "mode": "blink",
       "color": [
         3,
-        2,
+        1,
         0
       ],
       "off_color": [
@@ -58,7 +58,7 @@
       "mode": "fixed",
       "color": [
         3,
-        2,
+        1,
         0
       ]
     },
@@ -99,17 +99,41 @@
       ]
     },
     {
-      "name": "SCM (Weapons / Shields Offline)",
-      "priority": 30,
+      "name": "SCM (Shields Offline)",
+      "priority": 35,
+      "ignore": true,
       "when": {
         "in_vehicle": true,
         "master_mode": "SCM",
-        "weapons_shields": "offline"
+        "shields_state": "offline"
       },
       "mode": "blink",
       "color": [
         3,
         0,
+        0
+      ],
+      "off_color": [
+        1,
+        0,
+        0
+      ],
+      "on_sec": 0.6,
+      "off_sec": 0.6
+    },
+    {
+      "name": "SCM (Weapons Offline)",
+      "priority": 30,
+      "ignore": true,
+      "when": {
+        "in_vehicle": true,
+        "master_mode": "SCM",
+        "weapons_state": "offline"
+      },
+      "mode": "blink",
+      "color": [
+        3,
+        1,
         0
       ],
       "off_color": [
@@ -129,7 +153,7 @@
       "mode": "fixed",
       "color": [
         3,
-        0,
+        3,
         0
       ]
     }

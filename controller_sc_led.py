@@ -62,7 +62,7 @@ DEFAULT_LEDS = {
             "priority": 100,
             "when": {"in_vehicle": True, "gear_state": "moving"},
             "mode": "blink",
-            "color": [3, 2, 0],
+            "color": [3, 1, 0],
             "off_color": [0, 0, 0],
             "on_sec": 0.35,
             "off_sec": 0.35,
@@ -72,7 +72,7 @@ DEFAULT_LEDS = {
             "priority": 90,
             "when": {"in_vehicle": True, "gear_state": "down"},
             "mode": "fixed",
-            "color": [3, 2, 0],
+            "color": [3, 1, 0],
         },
         {
             "name": "Quantum Spooled",
@@ -92,11 +92,23 @@ DEFAULT_LEDS = {
             "color": [0, 0, 3],
         },
         {
-            "name": "SCM (Weapons / Shields Offline)",
-            "priority": 30,
-            "when": {"in_vehicle": True, "master_mode": "SCM", "weapons_shields": "offline"},
+            "name": "SCM (Shields Offline)",
+            "priority": 35,
+            "ignore": True,
+            "when": {"in_vehicle": True, "master_mode": "SCM", "shields_state": "offline"},
             "mode": "blink",
             "color": [3, 0, 0],
+            "off_color": [1, 0, 0],
+            "on_sec": 0.6,
+            "off_sec": 0.6,
+        },
+        {
+            "name": "SCM (Weapons Offline)",
+            "priority": 30,
+            "ignore": True,
+            "when": {"in_vehicle": True, "master_mode": "SCM", "weapons_state": "offline"},
+            "mode": "blink",
+            "color": [3, 1, 0],
             "off_color": [1, 0, 0],
             "on_sec": 0.6,
             "off_sec": 0.6,
@@ -106,7 +118,7 @@ DEFAULT_LEDS = {
             "priority": 10,
             "when": {"in_vehicle": True},
             "mode": "fixed",
-            "color": [3, 0, 0],
+            "color": [3, 3, 0],
         },
     ],
 }
@@ -232,6 +244,8 @@ def evaluate_normalized_state(state: dict, leds_cfg: dict) -> dict:
         reverse=True,
     )
     for rule in rules:
+        if rule.get("ignore", False):
+            continue
         when = rule.get("when", {})
         if all(state.get(k) == v for k, v in when.items()):
             return rule
@@ -310,6 +324,7 @@ class LightFeedbackController:
         self.stick_count = 0
         self.last_rgb = (0, 0, 0)
         self.last_rule_name = None
+        self.has_received_frame = False
         self.icon = None
         self.usb_watcher = WindowsUsbWatcher(self._on_usb_hotplug)
 
@@ -425,7 +440,7 @@ class LightFeedbackController:
             rule = self.get_active_rule()
             mode = str(rule.get("mode", "fixed")).lower()
             name = rule.get("name", "Active")
-            color = rule.get("color", [1, 1, 1])
+            color = rule.get("color", [0, 0, 0])
 
             if mode == "blink":
                 off_color = rule.get("off_color", [0, 0, 0])
@@ -444,6 +459,7 @@ class LightFeedbackController:
                 self._interruptible_sleep(0.25)
 
     def on_telemetry_frame(self, normalized: dict, raw_hex: str, raw_decoded: dict):
+        self.has_received_frame = True
         matched = evaluate_normalized_state(normalized, self.leds)
         rule_name = matched.get("name", "Unknown")
 
@@ -468,14 +484,20 @@ class LightFeedbackController:
 
     def on_game_connected(self, rpc_path: str):
         logger.info(f"Connected to {self.game_driver.name}: {rpc_path}")
-        self.last_rule_name = None
-        self.set_active_rule(self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"]))
+        if not self.has_received_frame:
+            idle_rule = self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"])
+            if self.last_rule_name != idle_rule.get("name"):
+                self.set_active_rule(idle_rule)
+                self.last_rule_name = idle_rule.get("name")
 
     def on_game_waiting(self, reason: str):
         if reason != "DISCONNECTED":
             logger.info(f"Waiting for {self.game_driver.name} ({reason})")
-        self.last_rule_name = None
-        self.set_active_rule(self.leds.get("not_connected", DEFAULT_LEDS["not_connected"]))
+        self.has_received_frame = False
+        disc_rule = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
+        if self.last_rule_name != disc_rule.get("name"):
+            self.set_active_rule(disc_rule)
+            self.last_rule_name = disc_rule.get("name")
 
     def run_led_test_worker(self):
         if self.testing_event.is_set():
@@ -485,21 +507,18 @@ class LightFeedbackController:
         step_sec = float(self.config.get("timings", {}).get("test_step_sec", 1.5))
 
         try:
+            active_rules = [r for r in self.leds.get("rules", []) if not r.get("ignore", False)]
             items = [
                 self.leds.get("not_connected", DEFAULT_LEDS["not_connected"]),
                 self.leds.get("connected_idle", DEFAULT_LEDS["connected_idle"]),
                 self.leds.get("connected_default", DEFAULT_LEDS["connected_default"]),
-            ] + self.leds.get("rules", [])
+            ] + active_rules
             for rule in items:
                 if self.stop_event.is_set():
                     return
-                self.apply_rgb(rule.get("color", [1, 1, 1]), f"Test: {rule.get('name', 'Rule')}")
+                self.apply_rgb(rule.get("color", [0, 0, 0]), f"Test: {rule.get('name', 'Rule')}")
                 if self.stop_event.wait(step_sec):
                     return
-                if str(rule.get("mode", "fixed")).lower() == "blink":
-                    self.apply_rgb(rule.get("off_color", [0, 0, 0]), f"Test: {rule.get('name', 'Rule')} (Off)")
-                    if self.stop_event.wait(step_sec):
-                        return
         finally:
             self.testing_event.clear()
             self.rule_changed_event.set()
