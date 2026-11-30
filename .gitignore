@@ -1,8 +1,23 @@
+# Python bytecode & virtual environments
 __pycache__/
 *.py[cod]
-build/
-dist/
-*.spec
+*$py.class
 venv/
 .venv/
-config.json
+
+# PyInstaller & release packaging
+build/
+dist/
+release_bundle/
+*.spec
+*.zip
+
+# Runtime logs, debug dumps & local machine config
+lightfeedback.log
+telemetry_dump.jsonl
+config/config.json
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+ls
