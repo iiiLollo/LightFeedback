@@ -1,0 +1,91 @@
+{
+  "not_connected": {
+    "name": "Not Connected",
+    "mode": "blink",
+    "color": [
+      1,
+      1,
+      1
+    ],
+    "off_color": [
+      0,
+      0,
+      0
+    ],
+    "on_sec": 2.0,
+    "off_sec": 2.0
+  },
+  "connected_default": {
+    "name": "Connected (Default / On Foot)",
+    "mode": "fixed",
+    "color": [
+      0,
+      3,
+      0
+    ]
+  },
+  "rules": [
+    {
+      "name": "Landing Gear Moving",
+      "priority": 100,
+      "when": {
+        "in_vehicle": true,
+        "gear_state": "moving"
+      },
+      "mode": "blink",
+      "color": [
+        3,
+        2,
+        0
+      ],
+      "off_color": [
+        0,
+        0,
+        0
+      ],
+      "on_sec": 0.35,
+      "off_sec": 0.35
+    },
+    {
+      "name": "Landing Gear Down",
+      "priority": 90,
+      "when": {
+        "in_vehicle": true,
+        "gear_state": "down"
+      },
+      "mode": "fixed",
+      "color": [
+        3,
+        2,
+        0
+      ]
+    },
+    {
+      "name": "NAV Mode",
+      "priority": 50,
+      "when": {
+        "in_vehicle": true,
+        "master_mode": "NAV"
+      },
+      "mode": "fixed",
+      "color": [
+        0,
+        0,
+        3
+      ]
+    },
+    {
+      "name": "Seated / SCM Mode",
+      "priority": 10,
+      "when": {
+        "in_vehicle": true
+      },
+      "mode": "fixed",
+      "color": [
+        3,
+        0,
+        0
+      ]
+    }
+  ]
+}

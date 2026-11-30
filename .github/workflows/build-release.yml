@@ -1,6 +1,7 @@
-name: Build Windows Release
+name: Build Windows Executable
 
 on:
+  workflow_dispatch:
   push:
     tags:
       - "v*"
@@ -12,9 +13,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -23,11 +24,26 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Build executable
+      - name: Build executable and assemble release bundle
+        shell: pwsh
         run: |
-          pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid virpil_sc_led.py
+          pyinstaller --onefile --noconsole --name "SC-Virpil-LED" --collect-all hid --collect-all grpc virpil_sc_led.py
+          New-Item -ItemType Directory -Force -Path release_bundle | Out-Null
+          Copy-Item dist/SC-Virpil-LED.exe release_bundle/
+          Copy-Item -Recurse drivers release_bundle/drivers
+          Copy-Item -Recurse profiles release_bundle/profiles
+          if (Test-Path config) { Copy-Item -Recurse config release_bundle/config }
+          Compress-Archive -Path release_bundle/* -DestinationPath LightFeedback-Windows.zip -Force
 
-      - name: Publish GitHub Release
+      - name: Upload Test Artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: LightFeedback-Windows-test
+          path: LightFeedback-Windows.zip
+          retention-days: 14
+
+      - name: Publish GitHub Release (Tags Only)
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/SC-Virpil-LED.exe
+          files: LightFeedback-Windows.zip

@@ -1,14 +1,15 @@
+import datetime
+import importlib.util
+import inspect
 import json
+import logging
 import os
 import sys
 import threading
 import time
-import hid
-import grpc
 import pystray
 from PIL import Image, ImageDraw
-from grpc_reflection.v1alpha import proto_reflection_descriptor_database
-from google.protobuf import descriptor_pool, message_factory
+from drivers.base import GameDriver, JoystickDriver
 
 
 def get_app_dir() -> str:
@@ -17,277 +18,448 @@ def get_app_dir() -> str:
     return os.path.dirname(os.path.abspath(__file__))
 
 
-CONFIG_PATH = os.path.join(get_app_dir(), "config.json")
+APP_DIR = get_app_dir()
+CONFIG_DIR = os.path.join(APP_DIR, "config")
+DRIVERS_DIR = os.path.join(APP_DIR, "drivers")
+PROFILES_DIR = os.path.join(APP_DIR, "profiles")
+
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+LEDS_PATH = os.path.join(CONFIG_DIR, "leds.json")
+LOG_PATH = os.path.join(APP_DIR, "lightfeedback.log")
+DUMP_PATH = os.path.join(APP_DIR, "telemetry_dump.jsonl")
 
 DEFAULT_CONFIG = {
+    "active_game": "sc_4x",
+    "active_profile": "sc_4x",
     "grpc_target": "localhost:2942",
     "virpil_vid": "0x3344",
-    "blink_on_sec": 2.0,
-    "blink_off_sec": 2.0,
-    "colors": {
-        "ON_FOOT": [0, 3, 0],
-        "NAV_MODE": [0, 0, 3],
-        "SCM_MODE": [3, 0, 0],
-        "GEAR_DOWN": [3, 2, 0],
-        "WAITING_ON": [1, 1, 1],
-        "WAITING_OFF": [0, 0, 0],
+    "debug": False,
+    "hid_protocol": {
+        "report_id": 2,
+        "command_id": 101,
+        "sub_command": 0,
+        "packet_length": 38,
+        "terminator": 240,
+        "color_bitmask": 128,
+        "color_byte_offsets": list(range(2, 37)),
+        "preferred_usage_page": "0xff00",
+    },
+    "timings": {
+        "test_step_sec": 1.5,
     },
 }
 
+DEFAULT_LEDS = {
+    "not_connected": {
+        "name": "Not Connected",
+        "mode": "blink",
+        "color": list((1, 1, 1)),
+        "off_color": list((0, 0, 0)),
+        "on_sec": 2.0,
+        "off_sec": 2.0,
+    },
+    "connected_default": {
+        "name": "Connected (Default / On Foot)",
+        "mode": "fixed",
+        "color": list((0, 3, 0)),
+    },
+    "rules": list((
+        {
+            "name": "Landing Gear Moving",
+            "priority": 100,
+            "when": {"in_vehicle": True, "gear_state": "moving"},
+            "mode": "blink",
+            "color": list((3, 2, 0)),
+            "off_color": list((0, 0, 0)),
+            "on_sec": 0.35,
+            "off_sec": 0.35,
+        },
+        {
+            "name": "Landing Gear Down",
+            "priority": 90,
+            "when": {"in_vehicle": True, "gear_state": "down"},
+            "mode": "fixed",
+            "color": list((3, 2, 0)),
+        },
+        {
+            "name": "NAV Mode",
+            "priority": 50,
+            "when": {"in_vehicle": True, "master_mode": "NAV"},
+            "mode": "fixed",
+            "color": list((0, 0, 3)),
+        },
+        {
+            "name": "Seated / SCM Mode",
+            "priority": 10,
+            "when": {"in_vehicle": True},
+            "mode": "fixed",
+            "color": list((3, 0, 0)),
+        },
+    )),
+}
 
-def load_config() -> dict:
-    if not os.path.exists(CONFIG_PATH):
-        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump(DEFAULT_CONFIG, f, indent=2)
-        return DEFAULT_CONFIG.copy()
+FALLBACK_PROFILE = {
+    "profile_name": "Star Citizen 4.x (Built-in)",
+    "rpc_paths": list(("/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream",)),
+    "mappings": {
+        "in_vehicle": {"path": "f3", "op": "exists"},
+        "gear_state": {"path": "f3.f2.f8.f1.f2", "cases": {"2": "moving", "3": "down"}, "default": "up"},
+        "master_mode": {"path": "f3.f2.f7.f4", "cases": {"2": "NAV", "1": "SCM"}, "default": "SCM"},
+    },
+}
 
-    try:
-        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-            user_cfg = json.load(f)
-        merged = DEFAULT_CONFIG.copy()
-        merged.update(user_cfg)
-        merged["colors"] = {**DEFAULT_CONFIG["colors"], **user_cfg.get("colors", {})}
-        return merged
-    except Exception:
-        return DEFAULT_CONFIG.copy()
-
-
-def get_connected_virpil_paths(vid: int) -> list:
-    seen = set()
-    paths = []
-    for d in hid.enumerate(vid, 0):
-        key = (d["product_id"], d.get("serial_number") or d["path"])
-        if key not in seen:
-            seen.add(key)
-            paths.append(d["path"])
-    return paths
-
-
-def set_all_virpil_leds(vid: int, r: int, g: int, b: int) -> int:
-    color_byte = ((b & 0x03) << 4) | ((g & 0x03) << 2) | (r & 0x03)
-
-    # 38-byte HID Feature Report: Report ID 0x02, Board 0x01 (Grip), Command 56 (All Grip LEDs)
-    packet = bytearray(38)
-    packet[0] = 0x02
-    packet[1] = 0x01
-    packet[2] = 56
-    packet[3] = color_byte
-
-    updated = 0
-    for path in get_connected_virpil_paths(vid):
-        dev = hid.device()
-        try:
-            dev.open_path(path)
-            dev.send_feature_report(packet)
-            updated += 1
-        except OSError:
-            pass
-        finally:
-            try:
-                dev.close()
-            except Exception:
-                pass
-    return updated
-
-
-def determine_target_state(telemetry_dict: dict) -> str:
-    text_blob = str(telemetry_dict).lower()
-
-    in_vehicle = (
-        telemetry_dict.get("in_vehicle", False)
-        or telemetry_dict.get("is_seated", False)
-        or ("vehicle" in telemetry_dict and bool(telemetry_dict["vehicle"]))
-    )
-    if not in_vehicle:
-        return "ON_FOOT"
-
-    gear_down = (
-        telemetry_dict.get("landing_gear_deployed", False)
-        or telemetry_dict.get("gear_down", False)
-        or "'landing_gear': true" in text_blob
-        or "'geardown': true" in text_blob
-    )
-    if gear_down:
-        return "GEAR_DOWN"
-
-    master_mode = str(
-        telemetry_dict.get("master_mode")
-        or telemetry_dict.get("flight_mode")
-        or ""
-    ).upper()
-
-    if "NAV" in master_mode or "'nav'" in text_blob:
-        return "NAV_MODE"
-
-    return "SCM_MODE"
+logger = logging.getLogger("LightFeedback")
+logger.setLevel(logging.ERROR)
+file_handler = logging.FileHandler(LOG_PATH, encoding="utf-8", delay=True)
+file_handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+logger.addHandler(file_handler)
 
 
-def proto_to_dict(msg) -> dict:
-    result = {}
-    for field, value in msg.ListFields():
-        if field.type == field.TYPE_MESSAGE:
-            if field.label == field.LABEL_REPEATED:
-                result[field.name] = [proto_to_dict(v) for v in value]
-            else:
-                result[field.name] = proto_to_dict(value)
+def configure_logging(debug_enabled: bool):
+    logger.setLevel(logging.INFO if debug_enabled else logging.ERROR)
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    result = base.copy()
+    for k, v in override.items():
+        if isinstance(v, dict) and isinstance(result.get(k), dict):
+            result[k] = _deep_merge(result[k], v)
         else:
-            result[field.name] = value
+            result[k] = v
     return result
 
 
-class VirpilTrayApp:
+def load_json_with_default(path: str, default_data: dict, label: str) -> dict:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if not os.path.exists(path):
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(default_data, f, indent=2)
+        logger.info(f"Created default {label} at {path}")
+        return default_data.copy()
+
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            user_data = json.load(f)
+        logger.info(f"Loaded {label} successfully")
+        return user_data
+    except Exception as exc:
+        logger.error(f"Error reading {label} ({exc}); using built-in defaults")
+        return default_data.copy()
+
+
+def load_config() -> dict:
+    raw = load_json_with_default(CONFIG_PATH, DEFAULT_CONFIG, "config/config.json")
+    merged = _deep_merge(DEFAULT_CONFIG, raw)
+    configure_logging(bool(merged.get("debug", False)))
+    return merged
+
+
+def load_leds() -> dict:
+    raw = load_json_with_default(LEDS_PATH, DEFAULT_LEDS, "config/leds.json")
+    return {
+        "not_connected": {**DEFAULT_LEDS["not_connected"], **raw.get("not_connected", {})},
+        "connected_default": {**DEFAULT_LEDS["connected_default"], **raw.get("connected_default", {})},
+        "rules": raw.get("rules", DEFAULT_LEDS["rules"]),
+    }
+
+
+def load_profile(profile_name: str) -> dict:
+    os.makedirs(PROFILES_DIR, exist_ok=True)
+    profile_file = os.path.join(PROFILES_DIR, f"{profile_name}.json")
+    if not os.path.exists(profile_file):
+        logger.error(f"Profile {profile_file} not found; using built-in fallback")
+        return FALLBACK_PROFILE.copy()
+
+    try:
+        with open(profile_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        logger.info(f"Loaded telemetry profile '{profile_name}'")
+        return data
+    except Exception as exc:
+        logger.error(f"Failed parsing profile {profile_file}: {exc}")
+        return FALLBACK_PROFILE.copy()
+
+def load_external_drivers(config: dict, profile: dict) -> tuple[list[JoystickDriver], GameDriver]:
+    if APP_DIR not in sys.path:
+        sys.path.insert(0, APP_DIR)
+
+    joystick_drivers: list[JoystickDriver] = list()
+    game_drivers: dict[str, GameDriver] = {}
+
+    if os.path.isdir(DRIVERS_DIR):
+        for fname in sorted(os.listdir(DRIVERS_DIR)):
+            if not fname.endswith(".py") or fname in ("__init__.py", "base.py"):
+                continue
+            mod_path = os.path.join(DRIVERS_DIR, fname)
+            mod_name = f"external_driver_{fname[:-3]}"
+            try:
+                spec = importlib.util.spec_from_file_location(mod_name, mod_path)
+                if spec and spec.loader:
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    for _, obj in inspect.getmembers(module, inspect.isclass):
+                        if issubclass(obj, JoystickDriver) and obj is not JoystickDriver:
+                            joystick_drivers.append(obj(config))
+                            logger.info(f"Loaded JoystickDriver: {obj.name} ({fname})")
+                        elif issubclass(obj, GameDriver) and obj is not GameDriver:
+                            game_drivers[obj.name] = obj(config, profile)
+                            logger.info(f"Loaded GameDriver: {obj.name} ({fname})")
+            except Exception as exc:
+                logger.error(f"Failed loading driver {fname}: {exc}")
+
+    if not joystick_drivers:
+        from drivers.virpil import VirpilDriver
+        joystick_drivers.append(VirpilDriver(config))
+
+    wanted_game = config.get("active_game", "sc_4x")
+    selected_game = game_drivers.get(wanted_game) or next(iter(game_drivers.values()), None)
+    if selected_game is None:
+        from drivers.sc_4x import StarCitizen4xDriver
+        selected_game = StarCitizen4xDriver(config, profile)
+
+    return joystick_drivers, selected_game
+
+
+def evaluate_normalized_state(state: dict, leds_cfg: dict) -> dict:
+    rules = sorted(
+        leds_cfg.get("rules", list()),
+        key=lambda r: int(r.get("priority", 0)),
+        reverse=True,
+    )
+    for rule in rules:
+        when = rule.get("when", {})
+        if all(state.get(k) == v for k, v in when.items()):
+            return rule
+    return leds_cfg.get("connected_default", DEFAULT_LEDS["connected_default"])
+
+class LightFeedbackController:
     def __init__(self):
         self.config = load_config()
+        self.leds = load_leds()
+        self.profile = load_profile(self.config.get("active_profile", "sc_4x"))
+        self.joystick_drivers, self.game_driver = load_external_drivers(self.config, self.profile)
+
         self.stop_event = threading.Event()
         self.testing_event = threading.Event()
-        self.current_status = "Waiting for Star Citizen..."
+        self.state_lock = threading.Lock()
+
+        self.active_rule = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
         self.stick_count = 0
+        self.last_rgb = (0, 0, 0)
+        self.last_rule_name = None
         self.icon = None
+        logger.info("=== LightFeedback Controller starting ===")
 
     @property
-    def vid(self) -> int:
-        val = self.config.get("virpil_vid", "0x3344")
-        return int(val, 16) if isinstance(val, str) else int(val)
+    def debug_enabled(self) -> bool:
+        return bool(self.config.get("debug", False))
 
-    def _make_tray_image(self, r: int, g: int, b: int) -> Image.Image:
+    def _make_tray_image(self, r: int, g: int, b: int, no_sticks: bool = False) -> Image.Image:
+        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+
+        if no_sticks:
+            draw.ellipse((4, 4, 60, 60), fill=(35, 35, 38, 255), outline=(220, 70, 70, 255), width=4)
+            eye_color = (235, 235, 235, 255)
+            draw.line((17, 20, 26, 29), fill=eye_color, width=4)
+            draw.line((26, 20, 17, 29), fill=eye_color, width=4)
+            draw.line((38, 20, 47, 29), fill=eye_color, width=4)
+            draw.line((47, 20, 38, 29), fill=eye_color, width=4)
+            draw.arc((22, 34, 42, 50), start=75, end=285, fill=eye_color, width=3)
+            draw.arc((22, 34, 42, 50), start=255, end=105, fill=eye_color, width=3)
+            return img
+
         rgb = (min(255, r * 85), min(255, g * 85), min(255, b * 85))
         if rgb == (0, 0, 0):
             rgb = (45, 45, 45)
-
-        img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-        draw = ImageDraw.Draw(img)
         draw.ellipse((6, 6, 58, 58), fill=rgb, outline=(220, 220, 220, 255), width=4)
         return img
 
-    def apply_color_key(self, color_key: str, status_label: str | None = None):
-        r, g, b = self.config["colors"].get(color_key, [0, 0, 0])
-        self.stick_count = set_all_virpil_leds(self.vid, r, g, b)
-        if status_label:
-            self.current_status = status_label
+    def apply_rgb(self, rgb_seq, status_label: str):
+        r, g, b = (int(rgb_seq[0]), int(rgb_seq[1]), int(rgb_seq[2]))
+        self.last_rgb = (r, g, b)
+
+        total_sticks = 0
+        for drv in self.joystick_drivers:
+            try:
+                total_sticks += drv.scan_and_apply(r, g, b)
+            except Exception as exc:
+                logger.error(f"JoystickDriver '{drv.name}' error: {exc}")
+
+        if total_sticks != self.stick_count:
+            logger.info(f"Connected joystick count changed: {self.stick_count} -> {total_sticks}")
+        self.stick_count = total_sticks
+
         if self.icon:
-            self.icon.icon = self._make_tray_image(r, g, b)
-            self.icon.title = f"SC Virpil LED | {self.current_status} ({self.stick_count} stick)"
+            no_sticks = self.stick_count == 0
+            self.icon.icon = self._make_tray_image(r, g, b, no_sticks=no_sticks)
+            stick_text = "No Joysticks Found" if no_sticks else f"{self.stick_count} stick(s)"
+            self.icon.title = f"LightFeedback | {status_label} ({stick_text})"
+
+    def set_active_rule(self, rule: dict):
+        with self.state_lock:
+            self.active_rule = rule
+
+    def get_active_rule(self) -> dict:
+        with self.state_lock:
+            return self.active_rule.copy()
+    def led_render_loop(self):
+        blink_on = True
+        last_signature = None
+
+        while not self.stop_event.is_set():
+            if self.testing_event.is_set():
+                time.sleep(0.15)
+                continue
+
+            rule = self.get_active_rule()
+            mode = str(rule.get("mode", "fixed")).lower()
+            name = rule.get("name", "Active")
+            color = rule.get("color", list((1, 1, 1)))
+
+            if mode == "blink":
+                off_color = rule.get("off_color", list((0, 0, 0)))
+                current_rgb = color if blink_on else off_color
+                wait_sec = float(rule.get("on_sec" if blink_on else "off_sec", 1.0))
+                self.apply_rgb(current_rgb, name)
+                blink_on = not blink_on
+                last_signature = None
+                if self.stop_event.wait(max(0.05, wait_sec)):
+                    break
+            else:
+                blink_on = True
+                sig = (name, tuple(color))
+                if sig != last_signature:
+                    self.apply_rgb(color, name)
+                    last_signature = sig
+                if self.stop_event.wait(0.25):
+                    break
+
+    def on_telemetry_frame(self, normalized: dict, raw_hex: str, raw_decoded: dict):
+        matched = evaluate_normalized_state(normalized, self.leds)
+        rule_name = matched.get("name", "Unknown")
+
+        if self.debug_enabled:
+            record = {
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "matched_rule": rule_name,
+                "normalized": normalized,
+                "raw_hex": raw_hex,
+                "decoded": raw_decoded,
+            }
+            try:
+                with open(DUMP_PATH, "a", encoding="utf-8") as f:
+                    f.write(json.dumps(record, default=str) + "\n")
+            except Exception as exc:
+                logger.error(f"Dump write error: {exc}")
+
+        if rule_name != self.last_rule_name:
+            logger.info(f"State -> {rule_name} | {normalized} (sticks={self.stick_count})")
+            self.set_active_rule(matched)
+            self.last_rule_name = rule_name
+
+    def on_game_connected(self, rpc_path: str):
+        logger.info(f"Connected to {self.game_driver.name}: {rpc_path}")
+        self.last_rule_name = None
+
+    def on_game_waiting(self, reason: str):
+        if reason != "DISCONNECTED":
+            logger.info(f"Waiting for {self.game_driver.name} ({reason})")
+        self.last_rule_name = None
+        self.set_active_rule(self.leds.get("not_connected", DEFAULT_LEDS["not_connected"]))
 
     def run_led_test_worker(self):
         if self.testing_event.is_set():
             return
         self.testing_event.set()
+        logger.info("Starting LED test sequence")
+        step_sec = float(self.config.get("timings", {}).get("test_step_sec", 1.5))
+
         try:
-            for state in ("ON_FOOT", "NAV_MODE", "SCM_MODE", "GEAR_DOWN"):
+            items = list((self.leds.get("connected_default", DEFAULT_LEDS["connected_default"]),)) + self.leds.get("rules", list())
+            for rule in items:
                 if self.stop_event.is_set():
                     return
-                self.apply_color_key(state, f"Test: {state}")
-                time.sleep(1.5)
+                self.apply_rgb(rule.get("color", list((1, 1, 1))), f"Test: {rule.get('name', 'Rule')}")
+                time.sleep(step_sec)
+
+            disc = self.leds.get("not_connected", DEFAULT_LEDS["not_connected"])
             for _ in range(2):
                 if self.stop_event.is_set():
                     return
-                self.apply_color_key("WAITING_ON", "Test: Blink ON")
-                time.sleep(self.config["blink_on_sec"])
-                self.apply_color_key("WAITING_OFF", "Test: Blink OFF")
-                time.sleep(self.config["blink_off_sec"])
+                self.apply_rgb(disc.get("color", list((1, 1, 1))), "Test: Blink ON")
+                time.sleep(float(disc.get("on_sec", 2.0)))
+                self.apply_rgb(disc.get("off_color", list((0, 0, 0))), "Test: Blink OFF")
+                time.sleep(float(disc.get("off_sec", 2.0)))
         finally:
             self.testing_event.clear()
-
-    def _stream_once(self):
-        target = self.config["grpc_target"]
-        channel = grpc.insecure_channel(target)
-        reflection_db = proto_reflection_descriptor_database.ProtoReflectionDescriptorDatabase(channel)
-        pool = descriptor_pool.DescriptorPool(reflection_db)
-
-        services = reflection_db.get_services()
-        telemetry_services = [s for s in services if "telemetry" in s.lower()]
-        if not telemetry_services:
-            raise RuntimeError("Telemetry service unavailable")
-
-        service_desc = pool.FindServiceByName(telemetry_services[0])
-        stream_method = next(
-            (m for m in service_desc.methods if m.server_streaming),
-            service_desc.methods[0],
-        )
-
-        req_cls = message_factory.GetMessageClass(stream_method.input_type)
-        res_cls = message_factory.GetMessageClass(stream_method.output_type)
-
-        rpc_path = f"/{service_desc.full_name}/{stream_method.name}"
-        stub = channel.unary_stream(
-            rpc_path,
-            request_serializer=req_cls.SerializeToString,
-            response_deserializer=res_cls.FromString,
-        )
-
-        last_state = None
-        last_sticks = -1
-
-        for response in stub(req_cls()):
-            if self.stop_event.is_set():
-                break
-            if self.testing_event.is_set():
-                continue
-
-            data = proto_to_dict(response)
-            state = determine_target_state(data)
-            sticks = len(get_connected_virpil_paths(self.vid))
-
-            if state != last_state or sticks != last_sticks:
-                self.apply_color_key(state, f"In-Game: {state}")
-                last_state = state
-                last_sticks = sticks
-
-    def background_loop(self):
-        while not self.stop_event.is_set():
-            if self.testing_event.is_set():
-                time.sleep(0.2)
-                continue
-
-            try:
-                self._stream_once()
-            except Exception:
-                if self.stop_event.is_set():
-                    break
-                if not self.testing_event.is_set():
-                    self.apply_color_key("WAITING_ON", "Waiting for Star Citizen...")
-                if self.stop_event.wait(self.config["blink_on_sec"]):
-                    break
-
-                if not self.testing_event.is_set():
-                    self.apply_color_key("WAITING_OFF", "Waiting for Star Citizen...")
-                if self.stop_event.wait(self.config["blink_off_sec"]):
-                    break
+            logger.info("Finished LED test sequence")
 
     def on_test_clicked(self, icon, item):
         threading.Thread(target=self.run_led_test_worker, daemon=True).start()
 
-    def on_reload_clicked(self, icon, item):
+    def on_reload_joysticks_clicked(self, icon, item):
+        logger.info("User triggered 'Reload Joysticks'")
+        rule = self.get_active_rule()
+        self.apply_rgb(rule.get("color", self.last_rgb), rule.get("name", "Reloaded"))
+        if self.icon:
+            self.icon.update_menu()
+
+    def on_reload_all_clicked(self, icon, item):
+        logger.info("User triggered 'Reload Config, LEDs & Drivers'")
         self.config = load_config()
-        self.current_status = "Config reloaded"
+        self.leds = load_leds()
+        self.profile = load_profile(self.config.get("active_profile", "sc_4x"))
+        self.joystick_drivers, self.game_driver = load_external_drivers(self.config, self.profile)
+        self.last_rule_name = None
+        rule = self.get_active_rule()
+        self.apply_rgb(rule.get("color", self.last_rgb), "Reloaded All")
+        if self.icon:
+            self.icon.update_menu()
 
     def on_exit_clicked(self, icon, item):
+        logger.info("=== LightFeedback exiting ===")
         self.stop_event.set()
-        set_all_virpil_leds(self.vid, 0, 0, 0)
+        for drv in self.joystick_drivers:
+            try:
+                drv.shutdown()
+            except Exception:
+                pass
         icon.stop()
 
+    def _status_label(self, item) -> str:
+        name = self.get_active_rule().get("name", "Idle")
+        if self.stick_count == 0:
+            return f"{name} | No Joysticks Found (x_x)"
+        return f"{name} | {self.stick_count} joystick(s)"
+
     def run(self):
-        worker = threading.Thread(target=self.background_loop, daemon=True)
-        worker.start()
+        threading.Thread(target=self.led_render_loop, daemon=True).start()
+        threading.Thread(
+            target=self.game_driver.stream,
+            args=(self.on_telemetry_frame, self.on_game_connected, self.on_game_waiting, self.stop_event),
+            daemon=True,
+        ).start()
 
         menu = pystray.Menu(
-            pystray.MenuItem(lambda item: f"{self.current_status} ({self.stick_count} stick)", None, enabled=False),
+            pystray.MenuItem(self._status_label, None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Test LEDs", self.on_test_clicked),
-            pystray.MenuItem("Reload config.json", self.on_reload_clicked),
+            pystray.MenuItem("Reload Joysticks", self.on_reload_joysticks_clicked),
+            pystray.MenuItem("Reload Config, LEDs & Drivers", self.on_reload_all_clicked),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Exit", self.on_exit_clicked),
         )
 
         self.icon = pystray.Icon(
-            "SCVirpilLED",
-            self._make_tray_image(1, 1, 1),
-            "SC Virpil LED Bridge",
+            "LightFeedback",
+            self._make_tray_image(1, 1, 1, no_sticks=True),
+            "LightFeedback",
             menu,
         )
         self.icon.run()
 
 
 if __name__ == "__main__":
-    app = VirpilTrayApp()
+    app = LightFeedbackController()
     app.run()

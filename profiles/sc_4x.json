@@ -1,0 +1,29 @@
+{
+  "profile_name": "Star Citizen 4.x Telemetry Map",
+  "rpc_paths": [
+    "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream",
+    "/sc.game.telemetry.v1.GameTelemetryService/StreamTelemetry"
+  ],
+  "mappings": {
+    "in_vehicle": {
+      "path": "f3",
+      "op": "exists"
+    },
+    "gear_state": {
+      "path": "f3.f2.f8.f1.f2",
+      "cases": {
+        "2": "moving",
+        "3": "down"
+      },
+      "default": "up"
+    },
+    "master_mode": {
+      "path": "f3.f2.f7.f4",
+      "cases": {
+        "2": "NAV",
+        "1": "SCM"
+      },
+      "default": "SCM"
+    }
+  }
+}
