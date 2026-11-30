@@ -39,7 +39,7 @@ The wire decoder parses incoming protobuf payloads into nested dictionaries (`f1
 
 | Normalized Key | Protobuf Field Path | Raw Value Mapping | Description |
 | :--- | :--- | :--- | :--- |
-| `in_vehicle` | `f6.f2.f1` | `"3"` -> `true` (else `false`) | Player seated in a ship/vehicle seat |
+| `in_vehicle` | `f3` | `exists` -> `true` (else `false`) | Player seated in a ship/vehicle seat |
 | `gear_state` | `f3.f2.f8.f1.f2` | `"1"` -> `"up"`, `"2"` -> `"moving"`, `"3"` -> `"down"` | Landing gear deployment state |
 | `master_mode` | `f3.f2.f7.f6` | `"2"` -> `"SCM"`, `"1"` -> `"NAV"` | Active flight Master Mode |
 | `quantum_spool` | `f3.f2.f7.f7` | `"4"` -> `"spooled"`, `"1"` -> `"idle"` | Quantum Drive spool/ready status |
