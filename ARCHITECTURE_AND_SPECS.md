@@ -11,7 +11,7 @@
 
 ```text
 LightFeedback/
-├── SC-Virpil-LED.exe          # Core controller, system tray UI, USB watcher & plugin loader
+├── LightFeedback.exe          # Core controller, system tray UI, USB watcher & plugin loader
 ├── ARCHITECTURE_AND_SPECS.md  # Technical architecture & protocol reference
 ├── config/
 │   ├── config.json            # Runtime settings (active_game, active_profile, debug)
@@ -19,7 +19,7 @@ LightFeedback/
 ├── drivers/
 │   ├── __init__.py
 │   ├── base.py                # Abstract JoystickDriver & GameDriver interfaces
-│   ├── virpil.py              # Virpil HID proxy (self-contained VID/protocol & cached paths)
+│   ├── virpil.py              # Self-contained Virpil HID proxy (cached paths & 38-byte packets)
 │   └── sc_4x.py               # SC 4.x gRPC + protobuf decoder -> normalized semantic state
 └── profiles/
     └── sc_4x.json             # Pure SC 4.x protobuf field-to-state map (no RGB colors)
@@ -27,16 +27,17 @@ LightFeedback/
 
 ### Layer Contracts
 1. **Core Controller (`controller_sc_led.py`):**
-   * Hardware- and game-agnostic coordinator: loads `config/config.json`, `config/leds.json`, `profiles/<active_profile>.json`, and dynamically imports external `.py` drivers from `drivers/` via `importlib`.
+   * Completely hardware- and game-agnostic: loads `config/config.json`, `config/leds.json`, `profiles/<active_profile>.json`, and dynamically imports external `.py` drivers from `drivers/` via `importlib`.
    * Evaluates `config/leds.json` rules by `priority` (highest first) against normalized state dictionaries, with 3 fallback tiers: `not_connected` -> `rules` -> `connected_default`.
    * **Interruptible Render Loop:** Uses `rule_changed_event` to immediately wake the LED render thread on state transitions instead of waiting out long blink cycles.
    * **USB Hotplug Watcher (`WindowsUsbWatcher`):** Subclasses `pystray`'s Win32 window procedure (`WM_DEVICECHANGE` / `DBT_DEVNODES_CHANGED`) via `ctypes` (zero external dependencies) with a `0.75s` debounce to automatically rescan joysticks when USB devices are plugged or unplugged.
    * Keeps `lightfeedback.log` and `telemetry_dump.jsonl` completely silent unless `"debug": true` in `config/config.json` (errors always log).
 2. **Hardware Proxy (`drivers/virpil.py`):**
-   * Declares `supported_vids = [0x3344]` and owns all Virpil HID protocol defaults (`virpil_vid`, `hid_protocol`), while honoring optional overrides under `config["drivers"]["virpil"]`.
+   * Implements `JoystickDriver` (`supported_vids = [0x3344]`, `refresh_devices()`, `scan_and_apply(r, g, b)`, and `shutdown()`).
+   * Owns Virpil VID (`0x3344`) and `0x65` HID protocol defaults internally, while supporting optional overrides under `config["drivers"]["virpil"]` (or legacy top-level keys) in `config/config.json`.
    * **Cached HID Enumeration:** Scans USB VID/PID interfaces (`usage_page 0xFF00`) only at startup, on USB hotplug events, or when triggered from the system tray menu (**Reload Joysticks** / **Reload Config, LEDs & Drivers**). Subsequent color updates and blink cycles write directly to cached HID paths with zero bus-enumeration overhead.
 3. **Game Telemetry Driver (`drivers/sc_4x.py`):**
-   * Implements `GameDriver.stream(...)` and houses the built-in Star Citizen `4.x` fallback profile.
+   * Implements `GameDriver.stream(...)` and houses the built-in `FALLBACK_PROFILE` for Star Citizen `4.x`.
    * Connects to `localhost:2942`, streams raw protobuf wire bytes from `/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream`, decodes field tags (`f1`, `f2`, `f3`...), and applies `profiles/sc_4x.json` to emit normalized semantic keys (`in_vehicle`, `gear_state`, `master_mode`, `weapons_shields`, `quantum_spool`).
 4. **Agnostic Visual Config (`config/leds.json`) & Wire Map (`profiles/sc_4x.json`):**
    * `profiles/sc_4x.json` maps raw protobuf paths to normalized states (`"up"`, `"moving"`, `"down"`, `"SCM"`, `"NAV"`, `"active"`, `"offline"`, `"spooled"`).
