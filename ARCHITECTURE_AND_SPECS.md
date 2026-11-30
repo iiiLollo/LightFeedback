@@ -11,7 +11,7 @@
 
 ```text
 LightFeedback/
-├── SC-Virpil-LED.exe          # Core controller, system tray UI, & dynamic plugin loader
+├── SC-Virpil-LED.exe          # Core controller, system tray UI, USB watcher & plugin loader
 ├── ARCHITECTURE_AND_SPECS.md  # Technical architecture & protocol reference
 ├── config/
 │   ├── config.json            # Runtime settings (active_game, active_profile, debug, virpil_vid)
@@ -19,7 +19,7 @@ LightFeedback/
 ├── drivers/
 │   ├── __init__.py
 │   ├── base.py                # Abstract JoystickDriver & GameDriver interfaces
-│   ├── virpil.py              # Virpil HID proxy (knows only RGB colors & 38-byte packets)
+│   ├── virpil.py              # Virpil HID proxy (cached device paths & 38-byte packets)
 │   └── sc_4x.py               # SC 4.x gRPC + protobuf decoder -> normalized semantic state
 └── profiles/
     └── sc_4x.json             # Pure SC 4.x protobuf field-to-state map (no RGB colors)
@@ -29,15 +29,17 @@ LightFeedback/
 1. **Core Controller (`virpil_sc_led.py`):**
    * Loads `config/config.json`, `config/leds.json`, `profiles/<active_profile>.json`, and dynamically imports external `.py` drivers from `drivers/` via `importlib`.
    * Evaluates `config/leds.json` rules by `priority` (highest first) against normalized state dictionaries, with 3 fallback tiers: `not_connected` -> `rules` -> `connected_default`.
+   * **Interruptible Render Loop:** Uses `rule_changed_event` to immediately wake the LED render thread on state transitions instead of waiting out long blink cycles.
+   * **USB Hotplug Watcher (`WindowsUsbWatcher`):** Subclasses `pystray`'s Win32 window procedure (`WM_DEVICECHANGE` / `DBT_DEVNODES_CHANGED`) via `ctypes` (zero external dependencies) with a `0.75s` debounce to automatically rescan joysticks when USB devices are plugged or unplugged.
    * Keeps `lightfeedback.log` and `telemetry_dump.jsonl` completely silent unless `"debug": true` in `config/config.json` (errors always log).
 2. **Hardware Proxy (`drivers/virpil.py`):**
-   * Implements `JoystickDriver.scan_and_apply(r, g, b)` and `shutdown()`.
-   * Hides USB VID/PID enumeration, `usage_page 0xFF00` filtering, and 38-byte feature report formatting.
+   * Implements `JoystickDriver.refresh_devices()`, `scan_and_apply(r, g, b)`, and `shutdown()`.
+   * **Cached HID Enumeration:** Scans USB VID/PID interfaces (`usage_page 0xFF00`) only at startup, on USB hotplug events, or when triggered from the system tray menu (**Reload Joysticks** / **Reload Config, LEDs & Drivers**). Subsequent color updates and blink cycles write directly to cached HID paths with zero bus-enumeration overhead.
 3. **Game Telemetry Driver (`drivers/sc_4x.py`):**
    * Implements `GameDriver.stream(...)`.
-   * Connects to `localhost:2942`, streams raw protobuf wire bytes from `/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream`, decodes field tags (`f1`, `f2`, `f3`...), and applies `profiles/sc_4x.json` to emit normalized semantic keys (`in_vehicle`, `gear_state`, `master_mode`).
+   * Connects to `localhost:2942`, streams raw protobuf wire bytes from `/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream`, decodes field tags (`f1`, `f2`, `f3`...), and applies `profiles/sc_4x.json` to emit normalized semantic keys (`in_vehicle`, `gear_state`, `master_mode`, `weapons_shields`, `quantum_spool`).
 4. **Agnostic Visual Config (`config/leds.json`) & Wire Map (`profiles/sc_4x.json`):**
-   * `profiles/sc_4x.json` maps raw protobuf paths to normalized states (`"up"`, `"moving"`, `"down"`, `"SCM"`, `"NAV"`).
+   * `profiles/sc_4x.json` maps raw protobuf paths to normalized states (`"up"`, `"moving"`, `"down"`, `"SCM"`, `"NAV"`, `"active"`, `"offline"`, `"spooled"`).
    * `config/leds.json` maps normalized states to LED `mode` (`"fixed"` or `"blink"`), RGB values (`0..3`), blink timings, and rule `priority`.
 
 ---
@@ -65,8 +67,8 @@ LightFeedback/
   * `f3` (exists) -> `in_vehicle: true` (`f3` absent -> `in_vehicle: false` / On Foot)
   * `f3.f2.f8.f1.f2` -> `gear_state`: `1` = `"up"`, `2` = `"moving"`, `3` = `"down"`
   * `f3.f2.f7.f4` -> `master_mode`: `1` = `"SCM"`, `2` = `"NAV"`
-  * `f3.f2.f7.f6` -> Weapons/Shields power (`2` = active, `1` = offline)
-  * `f3.f2.f7.f7` -> NAV/Quantum spool (`4` = spooled/transitioning)
+  * `f3.f2.f7.f6` -> `weapons_shields`: `1` = `"offline"`, `2` = `"active"`
+  * `f3.f2.f7.f7` -> `quantum_spool`: `4` = `"spooled"`
 
 ---
 
@@ -74,5 +76,5 @@ LightFeedback/
 
 1. Set `"debug": true` in `config/config.json` and click **Reload Config, LEDs & Drivers**.
 2. Record 30 seconds in `telemetry_dump.jsonl` (On Foot -> SCM -> NAV -> Gear Moving -> Gear Down), then set `"debug": false`.
-3. Create `profiles/sc_5x.json` (and `drivers/sc_5x.py` if CIG changes the transport/RPC) mapping the new `f`-paths to the exact same normalized keys (`in_vehicle`, `gear_state`, `master_mode`).
+3. Create `profiles/sc_5x.json` (and `drivers/sc_5x.py` if CIG changes the transport/RPC) mapping the new `f`-paths to the exact same normalized keys (`in_vehicle`, `gear_state`, `master_mode`, `weapons_shields`, `quantum_spool`).
 4. Set `"active_game": "sc_5x"` and `"active_profile": "sc_5x"` in `config/config.json`—`config/leds.json` works unchanged.
