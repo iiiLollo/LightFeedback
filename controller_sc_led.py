@@ -825,7 +825,7 @@ class LightFeedbackController:
         except Exception as exc:
             logger.error(f"Failed writing debug telemetry dump: {exc}")
 
-    def on_game_connected(self):
+    def on_game_connected(self, target: str = ""):
         self.is_connected = True
         if not self.has_received_frame:
             idle_rule = self.leds["connected_idle"]
