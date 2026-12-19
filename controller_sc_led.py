@@ -392,14 +392,19 @@ def _apply_effect_to_rule(rule: dict, effect: str) -> None:
 
 
 class ColorEditorWindow:
-    def __init__(self, leds_cfg: dict, status_text: str, on_save_callback, on_test_callback, on_close_callback):
+    def __init__(self, leds_cfg: dict, status_text: str, current_passphrase: str, on_save_callback, on_preview_callback, on_close_callback):
         self.leds_cfg = json.loads(json.dumps(leds_cfg))
         self.status_text = status_text
+        self.current_passphrase = current_passphrase
         self.on_save_callback = on_save_callback
-        self.on_test_callback = on_test_callback
+        self.on_preview_callback = on_preview_callback
         self.on_close_callback = on_close_callback
+        self.passphrase_var = None
         self.root = None
         self.rows = []
+        self.is_testing = False
+        self.hovered_row = None
+        self.test_btn = None
 
     def bring_to_front(self):
         if self.root is not None:
@@ -457,7 +462,32 @@ class ColorEditorWindow:
             )
             btn.grid(row=idx // 8, column=idx % 8, padx=2, pady=2)
 
+    def _toggle_testing(self):
+        self.is_testing = not self.is_testing
+        if self.test_btn is not None:
+            if self.is_testing:
+                self.test_btn.configure(text="Testing", bg="#d97706", fg="#ffffff", activebackground="#b45309")
+                if self.hovered_row is not None:
+                    self._preview_row(self.hovered_row)
+                else:
+                    self.on_preview_callback({"name": "Testing", "mode": "off", "color": [0, 0, 0]})
+            else:
+                self.test_btn.configure(text="Test LEDs", bg="#3f3f46", fg="#f4f4f5", activebackground="#52525b")
+                self.on_preview_callback(None)
+
+    def _preview_row(self, rd: dict):
+        self.hovered_row = rd
+        if not self.is_testing:
+            return
+        preview = json.loads(json.dumps(rd["target"]))
+        preview["color"] = list(rd["color"])
+        _apply_effect_to_rule(preview, rd["effect_var"].get())
+        self.on_preview_callback(preview)
+
     def _handle_close(self):
+        if self.is_testing:
+            self.is_testing = False
+            self.on_preview_callback(None)
         try:
             if self.root is not None:
                 self.root.destroy()
@@ -473,7 +503,8 @@ class ColorEditorWindow:
             if item["has_ignore"]:
                 target["ignore"] = bool(item["ignore_var"].get())
 
-        self.on_save_callback(self.leds_cfg)
+        new_pass = self.passphrase_var.get().strip() if self.passphrase_var is not None else self.current_passphrase
+        self.on_save_callback(self.leds_cfg, new_pass)
         self._handle_close()
 
     def show(self):
@@ -520,6 +551,16 @@ class ColorEditorWindow:
             font=("Segoe UI", 9, "bold"),
         ).pack(anchor="w", pady=(2, 0))
 
+        auth_row = tk.Frame(header_frame, bg="#18181b")
+        auth_row.pack(fill="x", pady=(8, 2))
+        tk.Label(auth_row, text="SC Comms Passphrase:", bg="#18181b", fg="#d4d4d8", font=("Segoe UI", 9, "bold")).pack(side="left")
+        self.passphrase_var = tk.StringVar(master=self.root, value=self.current_passphrase)
+        tk.Entry(
+            auth_row, textvariable=self.passphrase_var, width=28,
+            bg="#27272a", fg="#f4f4f5", insertbackground="#f4f4f5",
+            relief="solid", bd=1, font=("Consolas", 9),
+        ).pack(side="left", padx=(8, 0))
+
         table = tk.Frame(self.root, bg="#27272a", bd=1, relief="solid")
         table.pack(fill="both", padx=16, pady=6)
 
@@ -564,7 +605,7 @@ class ColorEditorWindow:
                 "has_ignore": has_ignore,
             }
 
-            tk.Label(
+            name_lbl = tk.Label(
                 table,
                 text=target.get("name", f"Rule {row_idx}"),
                 anchor="w",
@@ -573,7 +614,8 @@ class ColorEditorWindow:
                 font=("Segoe UI", 9),
                 padx=8,
                 pady=5,
-            ).grid(row=row_idx, column=0, sticky="ew")
+            )
+            name_lbl.grid(row=row_idx, column=0, sticky="ew")
 
             r_val, g_val, b_val = tuple(rgb)
             swatch_btn = tk.Button(
@@ -602,6 +644,8 @@ class ColorEditorWindow:
                         activebackground=hx,
                         activeforeground=fg,
                     )
+                    if self.is_testing:
+                        self._preview_row(rd)
                 return lambda: self._open_palette_popup(rd["color"], _on_picked)
 
             swatch_btn.configure(command=_make_picker_cmd())
@@ -640,12 +684,15 @@ class ColorEditorWindow:
                     font=("Segoe UI", 9),
                 ).grid(row=row_idx, column=3, padx=8, pady=4)
 
+            effect_box.bind("<<ComboboxSelected>>", lambda _e, rd=row_data: self._preview_row(rd) if self.is_testing else None)
+            for w in (name_lbl, swatch_btn, effect_box):
+                w.bind("<Enter>", lambda _e, rd=row_data: self._preview_row(rd))
             self.rows.append(row_data)
 
         btn_bar = tk.Frame(self.root, bg="#18181b")
         btn_bar.pack(fill="x", padx=16, pady=(8, 14))
 
-        tk.Button(
+        self.test_btn = tk.Button(
             btn_bar,
             text="Test LEDs",
             width=11,
@@ -656,8 +703,9 @@ class ColorEditorWindow:
             relief="flat",
             font=("Segoe UI", 9, "bold"),
             pady=5,
-            command=self.on_test_callback,
-        ).pack(side="left")
+            command=self._toggle_testing,
+        )
+        self.test_btn.pack(side="left")
 
         tk.Button(
             btn_bar,
@@ -703,6 +751,7 @@ class LightFeedbackController:
         self.has_received_frame = False
         self.last_normalized_state = None
         self.last_rule_name = None
+        self.last_wait_status = "DISCONNECTED"
 
         self.state_lock = threading.Lock()
         self.rule_changed_event = threading.Event()
@@ -873,6 +922,7 @@ class LightFeedbackController:
         self.is_connected = False
         self.has_received_frame = False
         self.last_normalized_state = None
+        self.last_wait_status = status_code
         if self.last_rule_name != "not_connected":
             self.last_rule_name = "not_connected"
             logger.info(f"Game telemetry unavailable ({status_code}); waiting for connection...")
@@ -902,9 +952,14 @@ class LightFeedbackController:
         self.rule_changed_event.set()
         self._update_tray_tooltip()
 
-    def _on_editor_saved(self, updated_leds: dict):
+    def _on_editor_saved(self, updated_leds: dict, new_passphrase: str):
         save_leds(updated_leds)
         self.leds = load_leds()
+        old_pass = str(self.config.get("grpc_passphrase", "")).strip()
+        if new_pass != old_pass:
+            self.config["grpc_passphrase"] = new_pass
+            save_config(self.config)
+            self.reload_config()
         self._reevaluate_current_state()
 
     def _on_editor_closed(self):
@@ -916,11 +971,15 @@ class LightFeedbackController:
             if self.active_editor is not None:
                 self.active_editor.bring_to_front()
                 return
+            joy_status = self.get_joystick_status_text()
+            if not self.is_connected and self.last_wait_status in ("UNAUTHENTICATED", "UNAVAILABLE"):
+                joy_status = f"{joy_status}  |  SC Auth: {self.last_wait_status}"
             editor = ColorEditorWindow(
                 leds_cfg=self.leds,
-                status_text=self.get_joystick_status_text(),
+                status_text=joy_status,
+                current_passphrase=str(self.config.get("grpc_passphrase", "")),
                 on_save_callback=self._on_editor_saved,
-                on_test_callback=self.test_leds,
+                on_preview_callback=self.preview_led_rule,
                 on_close_callback=self._on_editor_closed,
             )
             self.active_editor = editor
@@ -956,6 +1015,15 @@ class LightFeedbackController:
             with self.state_lock:
                 self.last_sent_color = None
             self.rule_changed_event.set()
+
+    def preview_led_rule(self, rule: dict | None):
+        if rule is None:
+            self.testing_event.clear()
+            self.last_rule_name = None
+            self._reevaluate_current_state()
+            return
+        self.testing_event.set()
+        self.set_active_rule(rule)
 
     def test_leds(self, icon=None, item=None):
         if not self.testing:
