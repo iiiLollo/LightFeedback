@@ -1,0 +1,68 @@
+{
+  "profile_name": "Star Citizen 5.x Telemetry Map",
+  "rpc_paths": [
+    "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"
+  ],
+  "mappings": {
+    "game_state": {
+      "path": "f9.f1",
+      "cases": {
+        "1": "front_end",
+        "2": "loading",
+        "3": "in_game"
+      },
+      "default": "front_end"
+    },
+    "menu_open": {
+      "path": "f9.f2",
+      "cases": {
+        "1": true
+      },
+      "default": false
+    },
+    "in_vehicle": {
+      "path": "f3",
+      "op": "exists"
+    },
+    "gear_state": {
+      "path": "f3.f2.f8.f1.f2",
+      "cases": {
+        "2": "moving",
+        "3": "down",
+        "4": "moving"
+      },
+      "default": "up"
+    },
+    "master_mode": {
+      "path": "f3.f2.f12.f1",
+      "cases": {
+        "1": "NAV",
+        "2": "SCM",
+        "3": "STEALTH"
+      },
+      "default": "SCM"
+    },
+    "shields_state": {
+      "path": "f3.f2.f9.f8",
+      "cases": {
+        "1": "active"
+      },
+      "default": "offline"
+    },
+    "weapons_state": {
+      "path": "f3.f2.f9.f3",
+      "cases": {
+        "1": "active"
+      },
+      "default": "offline"
+    },
+    "quantum_spool": {
+      "path": "f3.f2.f13.f1",
+      "cases": {
+        "3": "spooled",
+        "4": "traveling"
+      },
+      "default": "idle"
+    }
+  }
+}

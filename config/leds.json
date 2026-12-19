@@ -26,6 +26,15 @@
       0
     ]
   },
+  "on_exit": {
+    "name": "On Exit (Restore Stick Color)",
+    "mode": "fixed",
+    "color": [
+      0,
+      0,
+      0
+    ]
+  },
   "rules": [
     {
       "name": "Landing Gear Moving",
@@ -61,6 +70,22 @@
         3,
         1,
         0
+      ],
+      "ignore": false
+    },
+    {
+      "name": "Quantum Traveling",
+      "priority": 75,
+      "when": {
+        "in_vehicle": true,
+        "master_mode": "NAV",
+        "quantum_spool": "traveling"
+      },
+      "mode": "fixed",
+      "color": [
+        0,
+        3,
+        3
       ],
       "ignore": false
     },

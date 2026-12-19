@@ -40,9 +40,10 @@ BLINK_PRESETS = {
 }
 
 DEFAULT_CONFIG = {
-    "active_game": "sc_4x",
-    "active_profile": "sc_4x",
+    "active_game": "sc_5x",
+    "active_profile": "sc_5x",
     "grpc_target": "localhost:2942",
+    "grpc_passphrase": "",
     "debug": False,
     "timings": {
         "test_step_sec": 1.5,
@@ -65,6 +66,11 @@ DEFAULT_LEDS = {
         "mode": "fixed",
         "color": list((0, 3, 0)),
     },
+    "on_exit": {
+        "name": "On Exit (Restore Stick Color)",
+        "mode": "fixed",
+        "color": list((0, 0, 0)),
+    },
     "rules": [
         {
             "name": "Landing Gear Moving",
@@ -83,6 +89,14 @@ DEFAULT_LEDS = {
             "when": {"in_vehicle": True, "gear_state": "down"},
             "mode": "fixed",
             "color": list((3, 1, 0)),
+            "ignore": False,
+        },
+        {
+            "name": "Quantum Traveling",
+            "priority": 75,
+            "when": {"in_vehicle": True, "master_mode": "NAV", "quantum_spool": "traveling"},
+            "mode": "fixed",
+            "color": list((0, 3, 3)),
             "ignore": False,
         },
         {
@@ -182,6 +196,12 @@ def load_config() -> dict:
     configure_logging(bool(merged.get("debug", False)))
     return merged
 
+def save_config(cfg: dict) -> None:
+    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    logger.info(f"Saved updated config to {CONFIG_PATH}")
+
 
 def load_leds() -> dict:
     raw = load_json_with_default(LEDS_PATH, DEFAULT_LEDS, "config/leds.json")
@@ -189,6 +209,7 @@ def load_leds() -> dict:
         "not_connected": {**DEFAULT_LEDS["not_connected"], **raw.get("not_connected", {})},
         "connected_idle": {**DEFAULT_LEDS["connected_idle"], **raw.get("connected_idle", {})},
         "connected_default": {**DEFAULT_LEDS["connected_default"], **raw.get("connected_default", {})},
+        "on_exit": {**DEFAULT_LEDS["on_exit"], **raw.get("on_exit", {})},
         "rules": raw.get("rules", json.loads(json.dumps(DEFAULT_LEDS["rules"]))),
     }
 
@@ -525,6 +546,7 @@ class ColorEditorWindow:
             (self.leds_cfg["not_connected"], False),
             (self.leds_cfg["connected_idle"], False),
             (self.leds_cfg["connected_default"], False),
+            (self.leds_cfg["on_exit"], False),
         ] + [(rule, True) for rule in self.leds_cfg.get("rules", [])]
 
         self.rows = []
@@ -944,8 +966,16 @@ class LightFeedbackController:
         self.running = False
         self.stop_event.set()
         self.rule_changed_event.set()
+        exit_cfg = self.leds.get("on_exit", {})
+        if str(exit_cfg.get("mode", "fixed")).lower() == "off":
+            er, eg, eb = 0, 0, 0
+        else:
+            vals = list(exit_cfg.get("color", list((0, 0, 0))))
+            er, eg, eb = int(vals.pop(0)), int(vals.pop(0)), int(vals.pop(0))
         for drv in self.joystick_drivers:
             try:
+                drv.shutdown(er, eg, eb)
+            except TypeError:
                 drv.shutdown()
             except Exception:
                 pass

@@ -155,5 +155,5 @@ class VirpilDriver(JoystickDriver):
         self._cached_interfaces = still_valid
         return active_count
 
-    def shutdown(self) -> None:
-        self.scan_and_apply(0, 0, 0)
+    def shutdown(self, r: int = 0, g: int = 0, b: int = 0) -> None:
+        self.scan_and_apply(r, g, b)

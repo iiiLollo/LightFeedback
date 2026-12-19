@@ -14,7 +14,7 @@ class JoystickDriver(ABC):
         pass
 
     @abstractmethod
-    def shutdown(self) -> None:
+    def shutdown(self, r: int = 0, g: int = 0, b: int = 0) -> None:
         pass
 
 
