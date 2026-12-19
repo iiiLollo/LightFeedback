@@ -1,50 +1,67 @@
 # LightFeedback (Star Citizen -> Virpil LED Controller)
 
-**LightFeedback** is a lightweight Windows system-tray utility written in Python that synchronizes **Virpil Constellation Alpha** grip LEDs with live **Star Citizen** ship telemetry via StarFab / StarBreaker gRPC (`localhost:2942`).
+**LightFeedback** is a lightweight Windows system-tray utility that syncs **Virpil Constellation Alpha** grip LEDs with live **Star Citizen 5.0+** gRPC telemetry (`localhost:2942`).
 
-## Key Features (v2.0)
+---
 
-* **Built-In Dark UI Color & Mode Editor (`Select Colors...`)**:
-  * **64-Color Virpil Hardware Palette**: Click any mode's color swatch to pick from all 64 native Virpil `(R, G, B)` (`0`–`3` per channel) hardware combinations.
-  * **5-Option Effect Selector**: Set each telemetry or connection mode to **`Fixed`**, **`Slow`** (`1.5s` blink), **`Med`** (`0.6s` blink), **`Fast`** (`0.3s` blink), or **`Off`** (shuts down joystick LEDs completely).
-  * **Per-Rule `Ignore` Toggle**: Disable individual telemetry rules (such as `SCM (Shields Offline)` or `SCM (Weapons Offline)`) without deleting them from `config/leds.json`.
-  * **Instant Save & Apply + `Test LEDs`**: Saving updates `config/leds.json` and immediately applies the matching state to your sticks; **Test LEDs** cycles through every active state on demand.
-* **Live Joystick Detection & Dynamic Tray Icon**:
-  * Automatically detects connected Virpil USB HID devices (`VID 0x3344` / `0x03EB`) on startup and USB hotplug (`WM_DEVICECHANGE`), with a manual **Reload Joysticks** tray action.
-  * Displays connected joystick count in the tray tooltip and editor header, switching the tray icon to a **yellow warning triangle** whenever `0` joysticks are detected.
-* **Decoupled Plugin & Profile Architecture**:
-  * Game telemetry parsing (`drivers/sc_4x.py`, `profiles/sc_4x.json`), joystick HID drivers (`drivers/virpil.py`), and LED rules (`config/leds.json`) are cleanly separated and hot-reloadable via **Reload Config**.
+## Installation (Windows)
 
-## Default LED States & Rules (`config/leds.json`)
+### Option A: Pre-Built Release (Recommended)
+1. Download the latest `LightFeedback-Windows.zip` from the **GitHub Releases** (or **Actions -> Build LightFeedback Windows Executable** artifact).
+2. Extract the archive to a permanent folder of your choice (for example, `C:\Tools\LightFeedback\`).
+   > **Important:** Keep `LightFeedback.exe` in a writable folder (not `C:\Program Files\`) so it can create and save `config/config.json`, `config/leds.json`, and `lightfeedback.log` next to the executable.
+3. Plug in your **Virpil Constellation Alpha** grip(s) (Left and/or Right).
+4. Double-click **`LightFeedback.exe`**. Look for the green LED icon in your **Windows System Tray** (bottom-right near the clock; click `^` if hidden).
 
-| Priority | State / Rule Name | Condition (`when`) | Default Color `(R,G,B)` | Effect | Ignored by Default |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| Base | **Not Connected** | Star Citizen / gRPC server offline | Dim White `(1, 1, 1)` | `Fixed` | N/A |
-| Base | **Connected (Waiting for Telemetry)** | gRPC connected, awaiting first frame | Dim Green `(0, 1, 0)` | `Fixed` | N/A |
-| Base | **Connected (Default / On Foot)** | Telemetry active, not seated in ship | Bright Green `(0, 3, 0)` | `Fixed` | N/A |
-| `100` | **Landing Gear Moving** | `in_vehicle: true`, `gear_state: "moving"` | Orange `(3, 1, 0)` | `Fast` (`0.3s`) | `false` |
-| `90` | **Landing Gear Down** | `in_vehicle: true`, `gear_state: "down"` | Orange `(3, 1, 0)` | `Fixed` | `false` |
-| `70` | **Quantum Spooled** | `in_vehicle: true`, `master_mode: "NAV"`, `quantum_spool: "spooled"` | Cyan `(0, 3, 3)` | `Fast` (`0.3s`) | `false` |
-| `50` | **NAV Mode** | `in_vehicle: true`, `master_mode: "NAV"` | Blue `(0, 1, 3)` | `Fixed` | `false` |
-| `30` | **SCM (Shields Offline)** | `in_vehicle: true`, `master_mode: "SCM"`, `shields_state: "offline"` | Red `(3, 0, 0)` | `Med` (`0.6s`) | `true` |
-| `30` | **SCM (Weapons Offline)** | `in_vehicle: true`, `master_mode: "SCM"`, `weapons_state: "offline"` | Red `(3, 0, 0)` | `Med` (`0.6s`) | `true` |
-| `10` | **Seated / SCM Mode** | `in_vehicle: true` | Red `(3, 0, 0)` | `Fixed` | `false` |
+### Option B: Run from Source (Python 3.11+)
+```bash
+git clone <your-repo-url>
+cd sc-virpil-led
+pip install -r requirements.txt
+python controller_sc_led.py
+```
 
-## Quick Start (Windows)
+---
 
-1. Download **`LightFeedback.exe`** from the GitHub Releases page (or GitHub Actions build artifact) and place it in its own folder (e.g., `C:\Tools\LightFeedback\`).
-2. Launch **`LightFeedback.exe`**. On first run, it automatically generates `config/config.json` and `config/leds.json`.
-3. Start Star Citizen with your telemetry bridge (StarFab / StarBreaker) running on `localhost:2942`.
-4. Left-click or right-click the **LightFeedback** tray icon and select **`Select Colors...`** to customize colors, effects (`Fixed`, `Slow`, `Med`, `Fast`, `Off`), or enable optional rules.
+## Star Citizen 5.0 Setup (Required)
+Star Citizen 5.0 streams telemetry over local gRPC (`localhost:2942`) and requires a **Bearer passphrase** generated inside the game:
 
-## Tray Menu Actions
+1. Launch **Star Citizen 5.0** and open **Options -> Comms** (or **Settings -> Comms / Telemetry**).
+2. Enable **Game Telemetry / Telemetry Stream** (if toggled off by default).
+3. Locate the **Telemetry Passphrase** displayed in the Comms settings and copy it (or click **Generate / Refresh Passphrase** if none is shown yet).
+   > **Note:** Every time you generate a new passphrase in Star Citizen, open telemetry streams disconnect with `UNAUTHENTICATED` until you paste the new passphrase into LightFeedback.
+4. Right-click the **LightFeedback** icon in your Windows System Tray -> click **Select Colors...**.
+5. Paste the passphrase into the **SC Comms Passphrase** box at the top of the window and click **Save & Apply**.
 
-* **Select Colors...** *(Default click action)*: Opens the LED Color & Mode Editor popup (with **Test LEDs**, **Cancel**, and **Save**).
-* **Reload Joysticks**: Re-scans USB HID devices and updates the tray icon and connected stick count.
-* **Reload Config**: Reloads `config/config.json`, `profiles/<active_profile>.json`, and external `drivers/*.py` plugins without overwriting `config/leds.json`.
-* **Exit**: Turns off joystick LEDs (`0, 0, 0`) and exits cleanly.
+---
 
-## Building from Source
+## How to Verify It Works
+1. **Before Star Citizen connects:** Your Virpil grip LEDs blink **Red** (`Not Connected`).
+2. **In Star Citizen Main Menu / Loading Screen:** As soon as the passphrase is accepted, the LEDs switch to steady **Dim Green** (`Main Menu / Loading`).
+3. **In Universe (On Foot):** Once you spawn into the persistent universe, the LEDs turn **Bright Green** (`In Universe`).
+4. **Seated in Pilot Seat:**
+   * **SCM Mode**: **Cyan**
+   * **NAV Mode**: **Blue**
+   * **Quantum Spooled (Aligning)**: **Fast Blinking Cyan**
+   * **Quantum Traveling**: **Steady Cyan**
+   * **Landing Gear Moving / Down**: **Blinking / Solid Amber**
+   * **Shields / Weapons Powered Off**: **Magenta / Purple**
+5. **Hardware Check Without Launching the Game:** Right-click the tray icon -> **Test LEDs** to cycle through all configured states on your sticks.
 
-    pip install -r requirements.txt
-    pyinstaller --onefile --windowed --name LightFeedback --collect-submodules drivers controller_sc_led.py
+---
+
+## Customizing Colors & Exit Behavior
+Right-click the tray icon -> **Select Colors...**:
+* **64-Color Virpil Palette**: Click any swatch to assign one of Virpil's hardware RGB levels (`0–3`).
+* **Mode & Speed**: Choose `Fixed`, `Slow`, `Normal`, `Fast`, `Custom` blink timing, or `Off`.
+* **Ignore Checkbox**: Check **Ignore** on any rule you don't want overriding lower-priority states (for example, `Pause Menu Open` is ignored by default).
+* **On Exit (Restore Stick Color)**: Set the exact color LightFeedback sends to your Virpil grips when you click **Quit** (for example, matching your default VPC Configurator profile color).
+
+---
+
+## Troubleshooting
+* **Header shows `0 Joystick(s) Found`:** Ensure your Virpil stick is plugged in (`VID 0x3344`) and close VPC Configurator if it is actively holding an exclusive HID write session, then click **Reload Config** in the tray menu.
+* **Header shows `SC Auth: UNAUTHENTICATED` or `UNAVAILABLE`:**
+  * `UNAVAILABLE`: Star Citizen hasn't enabled telemetry or hasn't generated a passphrase yet in **Settings -> Comms**.
+  * `UNAUTHENTICATED`: The passphrase in **Select Colors... -> SC Comms Passphrase** does not match the current passphrase shown in Star Citizen.
+* **Logs:** Enable `"debug": true` in `config/config.json` and check `lightfeedback.log` in the app folder for detailed connection and frame diagnostics.
