@@ -4,6 +4,14 @@
 
 ---
 
+## What's New in v3.0.0
+* **Star Citizen 5.0+ Telemetry (`sc_5x`)**: Full support for `sc.game.telemetry.v1.GameTelemetryService/TelemetryStream` with `Bearer <passphrase>` gRPC authentication.
+* **Live Passphrase Validator & Inline Save**: Paste your Star Citizen Comms passphrase directly in **Select Colors...**, click **Save**, and get instant **Green / Red** connection verification.
+* **Interactive Hover LED Preview**: Toggle **Test LEDs** -> **Testing** and hover over any state row to preview its live color and blink speed on your Virpil sticks.
+* **Client, Menu & Quantum States**: Dedicated rules for **Main Menu**, **Loading Screen**, **Pause Menu**, **Quantum Spooled**, **Quantum Traveling**, and **On Exit (Restore Stick Color)**.
+
+---
+
 ## Installation (Windows)
 
 ### Option A: Pre-Built Release (Recommended)
