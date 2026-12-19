@@ -490,7 +490,10 @@ class ColorEditorWindow:
             self.on_preview_callback(None)
         try:
             if self.root is not None:
+                self.root.quit()
                 self.root.destroy()
+        except Exception:
+            pass
         finally:
             self.root = None
             self.on_close_callback()
@@ -689,6 +692,19 @@ class ColorEditorWindow:
                 w.bind("<Enter>", lambda _e, rd=row_data: self._preview_row(rd))
             self.rows.append(row_data)
 
+        def _on_table_motion(event):
+            if not self.is_testing:
+                return
+            _col, r_idx = table.grid_location(event.x, event.y)
+            if 1 <= r_idx <= len(self.rows):
+                rd = self.rows[r_idx - 1]
+                if self.hovered_row is not rd:
+                    self._preview_row(rd)
+
+        table.bind("<Motion>", _on_table_motion)
+        for child in table.winfo_children():
+            child.bind("<Motion>", _on_table_motion, add="+")
+
         btn_bar = tk.Frame(self.root, bg="#18181b")
         btn_bar.pack(fill="x", padx=16, pady=(8, 14))
 
@@ -752,6 +768,8 @@ class LightFeedbackController:
         self.last_normalized_state = None
         self.last_rule_name = None
         self.last_wait_status = "DISCONNECTED"
+        self.preview_rule = None
+        self._ui_open_event = threading.Event()
 
         self.state_lock = threading.Lock()
         self.rule_changed_event = threading.Event()
@@ -856,7 +874,7 @@ class LightFeedbackController:
 
             self.rule_changed_event.clear()
             with self.state_lock:
-                rule = self.active_rule
+                rule = self.preview_rule if self.preview_rule is not None else self.active_rule
 
             mode = str(rule.get("mode", "fixed")).lower()
             if mode == "off":
@@ -966,25 +984,40 @@ class LightFeedbackController:
         with self.editor_lock:
             self.active_editor = None
 
+    def _ui_thread_loop(self):
+        while self.running:
+            if not self._ui_open_event.wait(timeout=0.5):
+                continue
+            self._ui_open_event.clear()
+            if not self.running:
+                break
+            with self.editor_lock:
+                if self.active_editor is not None:
+                    continue
+                joy_status = self.get_joystick_status_text()
+                if not self.is_connected and self.last_wait_status in ("UNAUTHENTICATED", "UNAVAILABLE"):
+                    joy_status = f"{joy_status}  |  SC Auth: {self.last_wait_status}"
+                editor = ColorEditorWindow(
+                    leds_cfg=self.leds,
+                    status_text=joy_status,
+                    current_passphrase=str(self.config.get("grpc_passphrase", "")),
+                    on_save_callback=self._on_editor_saved,
+                    on_preview_callback=self.preview_led_rule,
+                    on_close_callback=self._on_editor_closed,
+                )
+                self.active_editor = editor
+            try:
+                editor.show()
+            except Exception as exc:
+                logger.error(f"Color editor error: {exc}")
+                self._on_editor_closed()
+
     def open_color_editor(self, icon=None, item=None):
         with self.editor_lock:
             if self.active_editor is not None:
                 self.active_editor.bring_to_front()
                 return
-            joy_status = self.get_joystick_status_text()
-            if not self.is_connected and self.last_wait_status in ("UNAUTHENTICATED", "UNAVAILABLE"):
-                joy_status = f"{joy_status}  |  SC Auth: {self.last_wait_status}"
-            editor = ColorEditorWindow(
-                leds_cfg=self.leds,
-                status_text=joy_status,
-                current_passphrase=str(self.config.get("grpc_passphrase", "")),
-                on_save_callback=self._on_editor_saved,
-                on_preview_callback=self.preview_led_rule,
-                on_close_callback=self._on_editor_closed,
-            )
-            self.active_editor = editor
-
-        threading.Thread(target=editor.show, daemon=True).start()
+        self._ui_open_event.set()
 
     def run_led_test_worker(self):
         if self.testing:
@@ -1017,13 +1050,14 @@ class LightFeedbackController:
             self.rule_changed_event.set()
 
     def preview_led_rule(self, rule: dict | None):
+        with self.state_lock:
+            self.preview_rule = rule
+            self.last_sent_color = None
         if rule is None:
-            self.testing_event.clear()
             self.last_rule_name = None
             self._reevaluate_current_state()
-            return
-        self.testing_event.set()
-        self.set_active_rule(rule)
+        else:
+            self.rule_changed_event.set()
 
     def test_leds(self, icon=None, item=None):
         if not self.testing:
@@ -1067,6 +1101,7 @@ class LightFeedbackController:
     def run(self):
         threading.Thread(target=self.led_render_loop, daemon=True).start()
         threading.Thread(target=self.telemetry_loop, daemon=True).start()
+        threading.Thread(target=self._ui_thread_loop, daemon=True).start()
 
         status_text = self.get_joystick_status_text()
         menu = pystray.Menu(
