@@ -4,6 +4,7 @@ import datetime
 import importlib.util
 import inspect
 import json
+import grpc
 import logging
 import os
 import sys
@@ -392,14 +393,18 @@ def _apply_effect_to_rule(rule: dict, effect: str) -> None:
 
 
 class ColorEditorWindow:
-    def __init__(self, leds_cfg: dict, status_text: str, current_passphrase: str, on_save_callback, on_preview_callback, on_close_callback):
+    def __init__(self, leds_cfg: dict, status_text: str, current_passphrase: str, auth_ok: bool, on_save_callback, on_save_passphrase_callback, on_preview_callback, on_close_callback):
         self.leds_cfg = json.loads(json.dumps(leds_cfg))
         self.status_text = status_text
         self.current_passphrase = current_passphrase
+        self.auth_ok = auth_ok
         self.on_save_callback = on_save_callback
+        self.on_save_passphrase_callback = on_save_passphrase_callback
         self.on_preview_callback = on_preview_callback
         self.on_close_callback = on_close_callback
         self.passphrase_var = None
+        self.pass_border = None
+        self.pass_save_btn = None
         self.root = None
         self.rows = []
         self.is_testing = False
@@ -461,6 +466,38 @@ class ColorEditorWindow:
                 command=lambda c=rgb: (on_pick(c), picker.destroy()),
             )
             btn.grid(row=idx // 8, column=idx % 8, padx=2, pady=2)
+
+    def _set_pass_border(self, state: str):
+        if self.pass_border is None:
+            return
+        colors = {"ok": "#22c55e", "error": "#ef4444", "checking": "#f59e0b"}
+        self.pass_border.configure(bg=colors.get(state, "#3f3f46"))
+
+    def _handle_save_passphrase(self):
+        new_pass = self.passphrase_var.get().strip() if self.passphrase_var is not None else ""
+        self.current_passphrase = new_pass
+        if not new_pass:
+            self._set_pass_border("error")
+            self.on_save_passphrase_callback("", None)
+            return
+        self._set_pass_border("checking")
+        if self.pass_save_btn is not None:
+            self.pass_save_btn.configure(state="disabled", text="Testing...")
+
+        def _done(ok: bool):
+            if self.root is None:
+                return
+            try:
+                self.root.after(0, lambda: self._finish_pass_check(ok))
+            except Exception:
+                pass
+
+        self.on_save_passphrase_callback(new_pass, _done)
+
+    def _finish_pass_check(self, ok: bool):
+        self._set_pass_border("ok" if ok else "error")
+        if self.pass_save_btn is not None:
+            self.pass_save_btn.configure(state="normal", text="Save")
 
     def _toggle_testing(self):
         self.is_testing = not self.is_testing
@@ -557,12 +594,22 @@ class ColorEditorWindow:
         auth_row = tk.Frame(header_frame, bg="#18181b")
         auth_row.pack(fill="x", pady=(8, 2))
         tk.Label(auth_row, text="SC Comms Passphrase:", bg="#18181b", fg="#d4d4d8", font=("Segoe UI", 9, "bold")).pack(side="left")
+        init_border = "#22c55e" if (self.current_passphrase.strip() and self.auth_ok) else "#ef4444"
+        self.pass_border = tk.Frame(auth_row, bg=init_border, padx=2, pady=2)
+        self.pass_border.pack(side="left", padx=(8, 6))
         self.passphrase_var = tk.StringVar(master=self.root, value=self.current_passphrase)
         tk.Entry(
-            auth_row, textvariable=self.passphrase_var, width=28,
+            self.pass_border, textvariable=self.passphrase_var, width=26,
             bg="#27272a", fg="#f4f4f5", insertbackground="#f4f4f5",
-            relief="solid", bd=1, font=("Consolas", 9),
-        ).pack(side="left", padx=(8, 0))
+            relief="flat", bd=4, font=("Consolas", 9),
+        ).pack(side="left")
+        self.pass_save_btn = tk.Button(
+            auth_row, text="Save", width=7, bg="#2563eb", fg="#ffffff",
+            activebackground="#1d4ed8", activeforeground="#ffffff",
+            relief="flat", font=("Segoe UI", 8, "bold"), pady=3,
+            command=self._handle_save_passphrase,
+        )
+        self.pass_save_btn.pack(side="left")
 
         table = tk.Frame(self.root, bg="#27272a", bd=1, relief="solid")
         table.pack(fill="both", padx=16, pady=6)
@@ -970,14 +1017,65 @@ class LightFeedbackController:
         self.rule_changed_event.set()
         self._update_tray_tooltip()
 
+    def _save_and_test_passphrase(self, new_passphrase: str, done_cb=None):
+        clean_pass = str(new_passphrase).strip()
+        self.config["grpc_passphrase"] = clean_pass
+        if hasattr(self.game_driver, "config") and isinstance(self.game_driver.config, dict):
+            self.game_driver.config["grpc_passphrase"] = clean_pass
+        save_config(self.config)
+        self.reload_config()
+
+        if not clean_pass:
+            self.last_wait_status = "UNAUTHENTICATED"
+            if done_cb:
+                done_cb(False)
+            return
+
+        def _probe():
+            ok = False
+            target = self.config.get("grpc_target", "localhost:2942")
+            rpc_paths = self.profile.get(
+                "rpc_paths",
+                ["/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"],
+            )
+            channel = grpc.insecure_channel(target)
+            try:
+                grpc.channel_ready_future(channel).result(timeout=1.5)
+                stub = channel.unary_stream(
+                    rpc_paths[0],
+                    request_serializer=lambda msg: msg,
+                    response_deserializer=lambda raw: raw,
+                )
+                stream = stub(
+                    b"",
+                    metadata=[("authorization", f"Bearer {clean_pass}")],
+                    timeout=2.5,
+                )
+                next(stream)
+                stream.cancel()
+                ok = True
+                self.last_wait_status = "CONNECTED"
+            except Exception as exc:
+                code = exc.code().name if isinstance(exc, grpc.RpcError) else "DISCONNECTED"
+                self.last_wait_status = code
+                ok = False
+            finally:
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+            if done_cb:
+                done_cb(ok)
+
+        if done_cb:
+            threading.Thread(target=_probe, daemon=True).start()
+
     def _on_editor_saved(self, updated_leds: dict, new_passphrase: str):
         save_leds(updated_leds)
         self.leds = load_leds()
         old_pass = str(self.config.get("grpc_passphrase", "")).strip()
         if new_pass != old_pass:
-            self.config["grpc_passphrase"] = new_pass
-            save_config(self.config)
-            self.reload_config()
+            self._save_and_test_passphrase(new_pass, None)
         self._reevaluate_current_state()
 
     def _on_editor_closed(self):
@@ -994,14 +1092,20 @@ class LightFeedbackController:
             with self.editor_lock:
                 if self.active_editor is not None:
                     continue
+                cur_pass = str(self.config.get("grpc_passphrase", "")).strip()
+                auth_ok = bool(cur_pass) and (self.is_connected or self.last_wait_status == "CONNECTED")
                 joy_status = self.get_joystick_status_text()
-                if not self.is_connected and self.last_wait_status in ("UNAUTHENTICATED", "UNAVAILABLE"):
+                if not cur_pass:
+                    joy_status = f"{joy_status}  |  SC Auth: PASSPHRASE MISSING"
+                elif not self.is_connected and self.last_wait_status in ("UNAUTHENTICATED", "UNAVAILABLE"):
                     joy_status = f"{joy_status}  |  SC Auth: {self.last_wait_status}"
                 editor = ColorEditorWindow(
                     leds_cfg=self.leds,
                     status_text=joy_status,
-                    current_passphrase=str(self.config.get("grpc_passphrase", "")),
+                    current_passphrase=cur_pass,
+                    auth_ok=auth_ok,
                     on_save_callback=self._on_editor_saved,
+                    on_save_passphrase_callback=self._save_and_test_passphrase,
                     on_preview_callback=self.preview_led_rule,
                     on_close_callback=self._on_editor_closed,
                 )
